@@ -192,10 +192,10 @@ def company_cash_balances(receipts, expenses, loans, include_days=False):
         if include_days:timeline[-1]['events'].append(item)
         return item
 
-    def transfer(day,source,target,value,kind,notes,before):
+    def transfer(day,source,target,value,kind,notes,before,origins=None):
         cash[source]-=value;cash[target]+=value
         item=event(day,kind,value,notes,before,[source,target])
-        item.update(lender=source,borrower=target)
+        item.update(lender=source,borrower=target,origins=list(origins or []))
         movements.append(item)
 
     for row in receipts:
@@ -226,13 +226,13 @@ def company_cash_balances(receipts, expenses, loans, include_days=False):
                 before=snapshot();cash[key]-=value;spent[key]+=value
                 description=dict(expense).get('description') or 'Spesa cash senza descrizione'
                 event(day,'Pagamento spesa',value,description,before,[key])
-                if cash[key]<0:causes[key].append(dict(day=day,description=description))
+                if cash[key]<0:causes[key].append(dict(day=day,description=description,amount_cents=value,before_cash=before[key]['cash']))
         for key in COMPANIES:
             lender=partner[key];advance=min(max(-cash[key],0),max(cash[lender],0))
             if advance:
                 before=snapshot();outstanding[key]+=advance
                 notes='Copertura spese: '+'; '.join(dict.fromkeys(x['description']+' ('+x['day']+')' for x in causes[key])) if causes[key] else 'Copertura dello scoperto accumulato'
-                transfer(day,lender,key,advance,'Prestito automatico',notes,before)
+                transfer(day,lender,key,advance,'Prestito automatico',notes,before,origins=causes[key])
         offset=min(outstanding['sc'],outstanding['reburger'])
         if offset:
             before=snapshot();outstanding['sc']-=offset;outstanding['reburger']-=offset
@@ -265,6 +265,27 @@ def active_debt_starts(timeline):
                 if negative and starts[key] is None:starts[key]=dict(day=day['day'],event_index=index)
                 elif not negative:starts[key]=None
     return starts
+
+
+def debt_explanation(timeline, debtor):
+    """Group the current loan cycle without inventing normal receipts or payments."""
+    if not debtor:return None
+    events=[event for day in timeline for event in day['events']]
+    if not events:return None
+    received=[event for event in events if event['kind'] in ('Prestito automatico','Prestito registrato','Prestito con altri fondi') and event.get('borrower')==debtor]
+    repayments=sum(event['before'][debtor]['debt']-event['after'][debtor]['debt'] for event in events if event['kind']=='Rimborso automatico')
+    offsets=sum(event['before'][debtor]['debt']-event['after'][debtor]['debt'] for event in events if event['kind']=='Compensazione prestiti')
+    opening_debt=events[0]['before'][debtor]['debt']
+    remaining=events[-1]['after'][debtor]['debt']
+    first=received[0] if received else None
+    origin=None
+    if first and first['kind']=='Prestito automatico' and len(first.get('origins',[]))==1:
+        cause=first['origins'][0];own=max(cause['before_cash'],0)
+        if cause['amount_cents']-own==first['amount_cents'] and first['before'][debtor]['cash']==-first['amount_cents']:
+            origin=dict(cause,own=own,borrowed=first['amount_cents'])
+    return dict(debtor=debtor,creditor='reburger' if debtor=='sc' else 'sc',received=received,
+                total_received=sum(event['amount_cents'] for event in received),repayments=repayments,
+                offsets=offsets,opening_debt=opening_debt,remaining=remaining,first=first,origin=origin)
 
 
 def install(app, api):
@@ -476,5 +497,6 @@ def install(app, api):
                     and not (history=='debt' and day['day']==debt_start['day'] and index<debt_start['event_index'])]
             if events:filtered.append(dict(day,events=events,before=events[0]['before'] if history=='debt' else day['before']))
         timeline=list(reversed(filtered)) if history=='debt' else filtered
+        explanation=debt_explanation(timeline,selected_debtor) if history=='debt' else None
         return show(request,user,'balances',balances=rows,income_by_store=income_by_store,
-                    movements=movements,timeline=timeline,selected_month=selected_month,history=history,debt_starts=debt_starts,selected_debtor=selected_debtor,debt_start=debt_start,submission=secrets.token_urlsafe(32))
+                    movements=movements,timeline=timeline,selected_month=selected_month,history=history,debt_starts=debt_starts,selected_debtor=selected_debtor,debt_start=debt_start,explanation=explanation,submission=secrets.token_urlsafe(32))

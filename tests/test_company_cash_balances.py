@@ -93,3 +93,16 @@ class CompanyCashBalancesTests(unittest.TestCase):
         starts=active_debt_starts(days)
         self.assertEqual(starts['sc']['day'],'2026-10-29')
         self.assertIsNone(starts['reburger'])
+
+    def test_grouped_debt_explanation_reconciles_origin_repayments_and_offsets(self):
+        from app.cash_treasury import debt_explanation
+        receipts=[receipt('2026-11-01','spinza',2000),receipt('2026-11-01','reburger_maggio',50000),receipt('2026-11-02','spinza',1000),receipt('2026-11-04','spinza',3000)]
+        expenses=[dict(expense('2026-11-01',sc=12000),description='Pagamento collaboratore'),dict(expense('2026-11-04',reburger=43000),description='Fornitore altra azienda')]
+        external=dict(loan('2026-11-03','reburger','sc',5000),funding='external')
+        rows,_,_,timeline=company_cash_balances(receipts,expenses,[external],include_days=True)
+        summary=debt_explanation(list(reversed(timeline)),'sc')
+        self.assertEqual((summary['origin']['amount_cents'],summary['origin']['own'],summary['origin']['borrowed']),(12000,2000,10000))
+        self.assertEqual(summary['origin']['description'],'Pagamento collaboratore')
+        self.assertEqual((summary['total_received'],summary['repayments'],summary['offsets'],summary['remaining']),(15000,2000,2000,11000))
+        self.assertEqual(summary['opening_debt']+summary['total_received']-summary['repayments']-summary['offsets'],rows[0]['debt'])
+        self.assertIsNone(debt_explanation([], 'sc'))
