@@ -449,6 +449,9 @@ def install(app, api):
                 SELECT * FROM cash_company_loans WHERE day<={p()} ORDER BY day,token
             ''', (today,)).fetchall()
         rows, income_by_store, movements, timeline = company_cash_balances(receipts, expenses, loans, include_days=True)
-        timeline=[day for day in timeline if str(day['day']).startswith(selected_month)]
+        loan_kinds={'Prestito automatico','Prestito registrato','Prestito con altri fondi','Rimborso automatico','Compensazione prestiti'}
+        timeline=[dict(day,events=[event for event in day['events'] if event['kind'] in loan_kinds])
+                  for day in timeline if str(day['day']).startswith(selected_month)]
+        timeline=[day for day in timeline if day['events']]
         return show(request,user,'balances',balances=rows,income_by_store=income_by_store,
                     movements=movements,timeline=timeline,selected_month=selected_month,submission=secrets.token_urlsafe(32))
