@@ -136,9 +136,9 @@
 {% for item in explanation.received %}<tr><td><small>{{ item.day[8:10] }}/{{ item.day[5:7] }}/{{ item.day[:4] }}</small><br>{{ item.notes|replace('Copertura spese: ','') if item.notes else item.kind }}</td><td>+{{ euro(item.amount_cents) }}</td></tr>{% else %}<tr><td>Nessun nuovo prestito nel periodo</td><td>{{ euro(0) }}</td></tr>{% endfor %}
 <tr><th>Totale prestiti ricevuti</th><td><strong>{{ euro(explanation.total_received) }}</strong></td></tr>
 </tbody></table></div>
-<h4>Rimborsi e compensazioni · quanto ha ridotto il debito</h4>
-<div class="loan-explanation-table"><table><tbody><tr><td>Rimborsi automatici calcolati dagli incassi disponibili</td><td>−{{ euro(explanation.repayments) }}</td></tr><tr><td>Spese dell’altra azienda coperte e compensate</td><td>−{{ euro(explanation.offsets) }}</td></tr></tbody></table></div>
-<p class="muted">La compensazione scala dal debito il credito maturato quando {{ companies[explanation.debtor] }} copre una spesa di {{ companies[explanation.creditor] }}.</p>
+<h4>Debito restituito o compensato</h4>
+<div class="loan-explanation-table"><table><tbody><tr><td>Totale riduzione del debito</td><td>−{{ euro(explanation.repayments+explanation.offsets) }}</td></tr></tbody></table></div>
+<p class="muted">Ogni incasso rimborsa subito il debito esistente, prima delle spese del giorno. Solo l’eccedenza resta disponibile; una nuova spesa senza disponibilità può richiedere un nuovo prestito. Le eventuali compensazioni di prestiti reciproci sono comprese una sola volta nel totale.</p>
 <div class="loan-explanation-total"><span>Resta da restituire a {{ companies[explanation.creditor] }}</span><strong>{{ euro(explanation.remaining) }}</strong><small>{{ euro(explanation.opening_debt+explanation.total_received) }} − {{ euro(explanation.repayments) }} − {{ euro(explanation.offsets) }} = {{ euro(explanation.remaining) }}</small></div>
 <p class="muted">I rimborsi sono quelli calcolati sulla disponibilità registrata; il passaggio fisico dei contanti non viene verificato da questa pagina.</p>
 </section>

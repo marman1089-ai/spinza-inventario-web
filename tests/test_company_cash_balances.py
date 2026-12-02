@@ -103,6 +103,24 @@ class CompanyCashBalancesTests(unittest.TestCase):
         summary=debt_explanation(list(reversed(timeline)),'sc')
         self.assertEqual((summary['origin']['amount_cents'],summary['origin']['own'],summary['origin']['borrowed']),(12000,2000,10000))
         self.assertEqual(summary['origin']['description'],'Pagamento collaboratore')
-        self.assertEqual((summary['total_received'],summary['repayments'],summary['offsets'],summary['remaining']),(15000,2000,2000,11000))
+        self.assertEqual((summary['total_received'],summary['repayments'],summary['offsets'],summary['remaining']),(15000,4000,0,11000))
         self.assertEqual(summary['opening_debt']+summary['total_received']-summary['repayments']-summary['offsets'],rows[0]['debt'])
         self.assertIsNone(debt_explanation([], 'sc'))
+
+    def test_receipt_repays_before_own_spending_borrows_again(self):
+        rows,_,moves,days=company_cash_balances(
+            [receipt('01','reburger_maggio',20000),receipt('02','spinza',4000)],
+            [expense('01',sc=10000),expense('02',sc=3000)],[],include_days=True)
+        events=days[0]['events']
+        self.assertEqual([e['kind'] for e in events],['Incassi contati','Rimborso automatico','Pagamento spesa','Prestito automatico'])
+        self.assertEqual(events[1]['amount_cents'],4000)
+        self.assertEqual(events[3]['amount_cents'],3000)
+        self.assertEqual((rows[0]['balance'],rows[0]['debt']),(0,9000))
+
+    def test_receipt_repays_before_creditors_expense_without_reverse_loan(self):
+        rows,moves=self.calculate(
+            [receipt('01','reburger_maggio',10000),receipt('02','spinza',4000)],
+            [expense('01',sc=10000),expense('02',reburger=3000)])
+        self.assertEqual((rows[0]['debt'],rows[1]['balance']),(6000,1000))
+        self.assertFalse(any(m['kind']=='Compensazione prestiti' for m in moves))
+        self.assertEqual(sum(m['amount_cents'] for m in moves if m['kind']=='Rimborso automatico'),4000)

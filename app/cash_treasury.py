@@ -209,6 +209,11 @@ def company_cash_balances(receipts, expenses, loans, include_days=False):
         for key,value in daily['receipts'].items():
             before=snapshot();income[key]+=value;cash[key]+=value
             event(day,'Incassi contati',value,', '.join(daily['sources'][key]),before,[key])
+            # Receipts repay existing debt before any spending on this day.
+            repayment=min(max(cash[key],0),outstanding[key])
+            if repayment:
+                before=snapshot();outstanding[key]-=repayment
+                transfer(day,key,partner[key],repayment,'Rimborso automatico','Incasso destinato subito al rimborso del debito verso '+COMPANIES[partner[key]],before)
         for loan in daily['loans']:
             lender,borrower,value=loan['lender'],loan['borrower'],loan['amount_cents']
             before=snapshot();outstanding[borrower]+=value

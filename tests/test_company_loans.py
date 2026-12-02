@@ -84,7 +84,7 @@ class CompanyLoanPageTests(unittest.TestCase):
         self.assertIn('aperto dal 29/10/2026',page.text)
         self.assertIn('Il tuo debito spiegato in breve',page.text)
         self.assertIn('Totale prestiti ricevuti',page.text)
-        self.assertIn('Rimborsi e compensazioni',page.text)
+        self.assertIn('Debito restituito o compensato',page.text)
         self.assertIn('Apri i movimenti giorno per giorno',page.text)
         self.assertEqual(re.findall(r'class="loan-date">([^<]+)',page.text),['29/10/2026','01/11/2026'])
         self.assertNotIn('Incassi contati',page.text)
