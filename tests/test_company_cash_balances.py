@@ -56,3 +56,32 @@ class CompanyCashBalancesTests(unittest.TestCase):
         external=dict(loan('02','reburger','sc',10000),funding='external')
         rows,_=self.calculate([receipt('01','spinza',8000)],[expense('02',sc=3000)],[external])
         self.assertEqual((rows[0]['balance'],rows[0]['debt'],rows[1]['balance']),(0,5000,5000))
+
+    def test_timeline_negative_position_descriptions_and_event_snapshots(self):
+        receipts=[receipt('2026-11-01','reburger_maggio',100000)]
+        expenses=[dict(expense('2026-11-01',sc=20000),description='Acquisto forno'),dict(expense('2026-11-02',sc=30000),description='Pagamento tecnico')]
+        rows,_,moves,days=company_cash_balances(receipts,expenses,[],include_days=True)
+        self.assertEqual((rows[0]['balance'],rows[0]['debt'],rows[0]['net_position']),(0,50000,-50000))
+        latest=days[0];self.assertEqual(latest['day'],'2026-11-02')
+        self.assertEqual((latest['before']['sc']['net'],latest['after']['sc']['net']),(-20000,-50000))
+        payment=next(e for e in latest['events'] if e['kind']=='Pagamento spesa')
+        self.assertEqual(payment['notes'],'Pagamento tecnico')
+        self.assertEqual((payment['before']['sc']['net'],payment['after']['sc']['net']),(-20000,-50000))
+        advance=next(e for e in latest['events'] if e['kind']=='Prestito automatico')
+        self.assertIn('Pagamento tecnico',advance['notes'])
+        self.assertEqual((advance['before']['sc']['cash'],advance['after']['sc']['cash']),(-30000,0))
+        self.assertEqual((advance['before']['sc']['debt'],advance['after']['sc']['debt']),(20000,50000))
+        self.assertEqual(advance['lender'],'reburger')
+        for day in reversed(days):
+            previous=day['before']
+            for event in day['events']:
+                self.assertEqual(event['before'],previous)
+                previous=event['after']
+            self.assertEqual(previous,day['after'])
+
+    def test_later_coverage_retains_original_expense_description_and_date(self):
+        rows,_,moves,days=company_cash_balances([receipt('2026-11-03','reburger_maggio',50000)],
+            [dict(expense('2026-11-01',sc=30000),description='Idraulico')],[],include_days=True)
+        advance=next(m for m in moves if m['kind']=='Prestito automatico')
+        self.assertIn('Idraulico (2026-11-01)',advance['notes'])
+        self.assertEqual(rows[0]['net_position'],-30000)

@@ -176,80 +176,83 @@ def expense_is_linked(cur,expense_id):
     return cur.execute(f"SELECT id FROM cash_treasury_payments WHERE expense_id={p()} AND cancelled_at=''",(expense_id,)).fetchone()
 
 
-def company_cash_balances(receipts, expenses, loans):
-    income_by_store = defaultdict(int)
-    income = defaultdict(int)
-    spent = defaultdict(int)
-    cash = defaultdict(int)
-    outstanding = defaultdict(int)
-    movements = []
-    partner = {'sc': 'reburger', 'reburger': 'sc'}
-    days = defaultdict(lambda: {'receipts': defaultdict(int), 'expenses': [], 'loans': []})
+def company_cash_balances(receipts, expenses, loans, include_days=False):
+    income_by_store=defaultdict(int);income=defaultdict(int);spent=defaultdict(int)
+    cash=defaultdict(int);outstanding=defaultdict(int);movements=[];timeline=[]
+    partner={'sc':'reburger','reburger':'sc'}
+    days=defaultdict(lambda: {'receipts':defaultdict(int),'sources':defaultdict(list),'expenses':[],'loans':[]})
+    causes=defaultdict(list)
 
-    def transfer(day, source, target, value, kind, notes):
-        cash[source] -= value
-        cash[target] += value
-        movements.append(dict(day=day, lender=source, borrower=target,
-                              amount_cents=value, kind=kind, notes=notes))
+    def snapshot():
+        return {key:dict(cash=cash[key],debt=outstanding[key],credit=outstanding[partner[key]],
+                         net=cash[key]-outstanding[key]+outstanding[partner[key]]) for key in COMPANIES}
+
+    def event(day,kind,value,notes,before,affected):
+        item=dict(day=day,kind=kind,amount_cents=value,notes=notes,before=before,after=snapshot(),affected=affected)
+        if include_days:timeline[-1]['events'].append(item)
+        return item
+
+    def transfer(day,source,target,value,kind,notes,before):
+        cash[source]-=value;cash[target]+=value
+        item=event(day,kind,value,notes,before,[source,target])
+        item.update(lender=source,borrower=target)
+        movements.append(item)
 
     for row in receipts:
-        income_by_store[row['store']] += row['amount_cents']
-        days[row['day']]['receipts'][company(row['store'])] += row['amount_cents']
-    for row in expenses:
-        days[row['day']]['expenses'].append(row)
-    for row in loans:
-        days[row['day']]['loans'].append(row)
-
-    for day, daily in sorted(days.items()):
-        for key, value in daily['receipts'].items():
-            income[key] += value
-            cash[key] += value
-        # Expenses are funded first; all remaining liquidity repays debt,
-        # including prior balances and money returned by the other company.
+        income_by_store[row['store']]+=row['amount_cents']
+        key=company(row['store']);daily=days[row['day']]
+        daily['receipts'][key]+=row['amount_cents'];daily['sources'][key].append(LABELS.get(row['store'],row['store']))
+    for row in expenses:days[row['day']]['expenses'].append(row)
+    for row in loans:days[row['day']]['loans'].append(row)
+    for day,daily in sorted(days.items()):
+        if include_days:timeline.append(dict(day=day,before=snapshot(),events=[]))
+        for key,value in daily['receipts'].items():
+            before=snapshot();income[key]+=value;cash[key]+=value
+            event(day,'Incassi contati',value,', '.join(daily['sources'][key]),before,[key])
         for loan in daily['loans']:
-            lender, borrower, value = loan['lender'], loan['borrower'], loan['amount_cents']
-            outstanding[borrower] += value
-            if dict(loan).get('funding', 'cash') == 'external':
-                movements.append(dict(day=day, lender=lender, borrower=borrower,
-                                      amount_cents=value, kind='Prestito con altri fondi', notes=loan['notes']))
-            else:
-                transfer(day, lender, borrower, value, 'Prestito registrato', loan['notes'])
+            lender,borrower,value=loan['lender'],loan['borrower'],loan['amount_cents']
+            before=snapshot();outstanding[borrower]+=value
+            if dict(loan).get('funding','cash')=='external':
+                item=event(day,'Prestito con altri fondi',value,loan['notes'],before,[lender,borrower])
+                item.update(lender=lender,borrower=borrower)
+                movements.append(item)
+            else:transfer(day,lender,borrower,value,'Prestito registrato',loan['notes'],before)
+        for key in COMPANIES:
+            if cash[key]>=0:causes[key].clear()
         for expense in daily['expenses']:
             for key in COMPANIES:
-                value = expense[key+'_cents']
-                cash[key] -= value
-                spent[key] += value
+                value=expense[key+'_cents']
+                if not value:continue
+                before=snapshot();cash[key]-=value;spent[key]+=value
+                description=dict(expense).get('description') or 'Spesa cash senza descrizione'
+                event(day,'Pagamento spesa',value,description,before,[key])
+                if cash[key]<0:causes[key].append(dict(day=day,description=description))
         for key in COMPANIES:
-            lender = partner[key]
-            advance = min(max(-cash[key], 0), max(cash[lender], 0))
+            lender=partner[key];advance=min(max(-cash[key],0),max(cash[lender],0))
             if advance:
-                outstanding[key] += advance
-                transfer(day, lender, key, advance, 'Prestito automatico', 'Copertura spese del giorno')
-        # Opposing debts cancel without moving physical cash.
-        offset = min(outstanding['sc'], outstanding['reburger'])
+                before=snapshot();outstanding[key]+=advance
+                notes='Copertura spese: '+'; '.join(dict.fromkeys(x['description']+' ('+x['day']+')' for x in causes[key])) if causes[key] else 'Copertura dello scoperto accumulato'
+                transfer(day,lender,key,advance,'Prestito automatico',notes,before)
+        offset=min(outstanding['sc'],outstanding['reburger'])
         if offset:
-            outstanding['sc'] -= offset
-            outstanding['reburger'] -= offset
-            movements.append(dict(day=day, lender='sc', borrower='reburger',
-                                  amount_cents=offset, kind='Compensazione prestiti',
-                                  notes='Riduzione reciproca dei debiti; nessuno spostamento di contanti'))
+            before=snapshot();outstanding['sc']-=offset;outstanding['reburger']-=offset
+            item=event(day,'Compensazione prestiti',offset,'Riduzione reciproca dei debiti; nessuno spostamento di contanti',before,['sc','reburger'])
+            item.update(lender='sc',borrower='reburger')
+            movements.append(item)
         for key in COMPANIES:
-            repayment = min(max(cash[key], 0), outstanding[key])
+            repayment=min(max(cash[key],0),outstanding[key])
             if repayment:
-                outstanding[key] -= repayment
-                transfer(day, key, partner[key], repayment, 'Rimborso automatico',
-                         'Tutta la disponibilità residua viene destinata al debito')
-
-    rows = [
-        dict(label=label, income=income[key], spent=spent[key], expected=income[key]-spent[key],
-             balance=cash[key], debt=outstanding[key], credit=outstanding[partner[key]],
-             uncovered=max(-cash[key], 0))
-        for key, label in COMPANIES.items()
-    ]
-    totals = {key: sum(row[key] for row in rows) for key in rows[0] if key != 'label'}
-    rows.append(dict(label='Totale generale', **totals))
-    return rows, income_by_store, list(reversed(movements))
-
+                before=snapshot();outstanding[key]-=repayment
+                transfer(day,key,partner[key],repayment,'Rimborso automatico','Disponibilità residua dopo le spese destinata al debito verso '+COMPANIES[partner[key]],before)
+            if cash[key]>=0:causes[key].clear()
+        if include_days:timeline[-1]['after']=snapshot()
+    rows=[dict(label=label,income=income[key],spent=spent[key],expected=income[key]-spent[key],
+               balance=cash[key],debt=outstanding[key],credit=outstanding[partner[key]],
+               net_position=cash[key]-outstanding[key]+outstanding[partner[key]],uncovered=max(-cash[key],0)) for key,label in COMPANIES.items()]
+    totals={key:sum(row[key] for row in rows) for key in rows[0] if key!='label'}
+    rows.append(dict(label='Totale generale',**totals))
+    result=(rows,income_by_store,list(reversed(movements)))
+    return (*result,list(reversed(timeline))) if include_days else result
 
 def install(app, api):
     root = '/contanti-nei-negozi'
@@ -425,21 +428,27 @@ def install(app, api):
         return RedirectResponse(root+'/bilanci',303)
 
     @app.get(root+'/bilanci')
-    def cash_balances(request: Request):
+    def cash_balances(request: Request, month: str = ""):
         user = admin(request)
         today = api['_rome_today']().isoformat()
+        selected_month=month or today[:7]
+        try:
+            if not re.fullmatch(r'\d{4}-\d{2}',selected_month):raise ValueError()
+            date.fromisoformat(selected_month+'-01')
+        except ValueError:raise HTTPException(422,'Mese non valido.')
         with connect() as conn:
             cur = conn.cursor()
             receipts = cur.execute(f'''
                 SELECT store,day,amount_cents FROM cash_store_receipts WHERE day<={p()}
             ''', (today,)).fetchall()
             expenses = cur.execute(f'''
-                SELECT day,reburger_cents,sc_cents FROM cash_company_spending
+                SELECT day,description,reburger_cents,sc_cents FROM cash_company_spending
                 WHERE day<={p()} ORDER BY day,token
             ''', (today,)).fetchall()
             loans = cur.execute(f'''
                 SELECT * FROM cash_company_loans WHERE day<={p()} ORDER BY day,token
             ''', (today,)).fetchall()
-        rows, income_by_store, movements = company_cash_balances(receipts, expenses, loans)
+        rows, income_by_store, movements, timeline = company_cash_balances(receipts, expenses, loans, include_days=True)
+        timeline=[day for day in timeline if str(day['day']).startswith(selected_month)]
         return show(request,user,'balances',balances=rows,income_by_store=income_by_store,
-                    movements=movements,submission=secrets.token_urlsafe(32))
+                    movements=movements,timeline=timeline,selected_month=selected_month,submission=secrets.token_urlsafe(32))

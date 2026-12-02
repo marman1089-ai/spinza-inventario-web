@@ -32,3 +32,21 @@ class CompanyLoanPageTests(unittest.TestCase):
         payload.update(submission=secrets.token_urlsafe(32),funding='invalid')
         self.assertEqual(self.client.post('/contanti-nei-negozi/bilanci/prestiti',data=payload).status_code,422)
         self.assertEqual(len(self.sql('SELECT * FROM cash_company_loans')),1)
+
+    def test_daily_history_month_filter_and_readonly_balances(self):
+        self.sql("INSERT INTO cash_store_receipts VALUES('reburger_maggio','2026-11-01',100000,'admin')")
+        self.sql("INSERT INTO cash_company_spending VALUES('history-one','2026-11-01','Acquisto forno',0,20000,'admin')")
+        self.sql("INSERT INTO cash_company_spending VALUES('history-two','2026-11-02','Pagamento tecnico',0,30000,'admin')")
+        page=self.client.get('/contanti-nei-negozi/bilanci?month=2026-11')
+        self.assertEqual(page.status_code,200)
+        for text in ['02/11/2026','Pagamento tecnico','Copertura spese:','Debito residuo','Posizione netta','-500,00','-200,00']:
+            self.assertIn(text,page.text)
+        self.assertEqual(len(self.sql('SELECT * FROM cash_company_spending')),2)
+        self.assertEqual(self.sql('SELECT * FROM cash_company_loans'),[])
+        other=self.client.get('/contanti-nei-negozi/bilanci?month=2026-12')
+        self.assertEqual(other.status_code,200)
+        self.assertNotIn('Pagamento tecnico',other.text)
+        self.assertIn('-500,00',other.text)
+        self.assertEqual(self.client.get('/contanti-nei-negozi/bilanci?month=bad').status_code,422)
+        self.login(2)
+        self.assertEqual(self.client.get('/contanti-nei-negozi/bilanci').status_code,403)

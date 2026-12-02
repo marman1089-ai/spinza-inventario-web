@@ -89,16 +89,16 @@
 {% else %}<p>Nessuna spesa registrata per questo mese.</p>{% endif %}
 </section>
 {% elif view=='balances' %}
-<section class="card ct-scroll">
-<h2>Bilanci cash al {{ today }}</h2>
-<p class="muted">Se una spesa supera la disponibilità di un’azienda, il bilancio calcola un prestito dalla liquidità disponibile dell’altra. Dopo le spese, tutta la disponibilità residua viene destinata automaticamente al rimborso: finché resta un debito il saldo disponibile è zero. I prestiti opposti si compensano. I saldi includono questi rimborsi, da eseguire fisicamente tra le casse.</p>
-<table><thead><tr><th>Azienda</th><th>Incassi contati</th><th>Spese reali</th><th>Saldo senza prestiti</th><th>Da rimborsare</th><th>Da ricevere</th><th>Saldo dopo i prestiti</th><th>Scoperto</th></tr></thead><tbody>
-{% for row in balances %}
-<tr><th scope="row">{{ row.label }}</th><td>{{ euro(row.income) }}</td><td>{{ euro(row.spent) }}</td><td>{{ euro(row.expected) }}</td><td>{{ euro(row.debt) }}</td><td>{{ euro(row.credit) }}</td><td><strong{% if row.balance<0 %} class="cash-short"{% endif %}>{{ euro(row.balance) }}</strong></td><td>{{ euro(row.uncovered) }}</td></tr>
-{% endfor %}
-</tbody></table>
-<h3>Incassi contati per negozio</h3>
-<ul>{% for store in stores_order %}<li>{{ labels[store] }} · {{ euro(income_by_store.get(store,0)) }}</li>{% endfor %}</ul>
+<style>
+.loan-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.loan-company{padding:18px;border:1px solid var(--line);border-radius:16px;background:var(--panel)}.loan-main.cash-short{color:var(--accent-red,#f87171)}.loan-main{font-size:30px;font-weight:800}.loan-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}.loan-stats strong{display:block;font-size:21px}.loan-day{margin:24px 0;border:1px solid var(--line);border-radius:18px;padding:18px;background:var(--panel)}.loan-date{font-size:30px!important;line-height:1.2;font-weight:800;margin:0 0 16px}.loan-event{border-top:1px solid var(--line);padding:16px 0}.loan-event h4{margin:0;font-size:18px}.loan-event-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.loan-event-head strong{font-size:23px}.loan-change{padding:12px;background:var(--panel-2);border-radius:12px;margin-top:10px;min-width:0}.loan-change b{font-size:22px}.loan-change small{display:block;line-height:1.7;color:var(--muted);margin-top:7px}.loan-description{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}.loan-period{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.loan-period label{display:grid;gap:6px}.loan-note{line-height:1.6}.loan-history{margin-top:22px}@media(max-width:650px){.loan-grid{grid-template-columns:1fr}.loan-date{font-size:27px!important}.loan-main{font-size:28px}.loan-day{padding:13px}.loan-change b{font-size:20px}}
+</style>
+<section class="card">
+<h2>Bilanci cash al {{ today[8:10] }}/{{ today[5:7] }}/{{ today[:4] }}</h2>
+<p class="muted loan-note"><strong>Cash disponibile</strong> è il denaro dopo prestiti e rimborsi automatici. <strong>Debito residuo</strong> è quanto resta da restituire: non è una seconda spesa da sottrarre. La <strong>posizione netta</strong> tiene già conto di entrambi: cash − debito + credito.</p>
+<div class="loan-grid">{% for row in balances[:2] %}<article class="loan-company"><h3>{{ row.label }}</h3><div class="muted">Cash disponibile dopo i prestiti</div><div class="loan-main{% if row.balance<0 %} cash-short{% endif %}">{{ euro(row.balance) }}</div><div class="loan-stats"><div>Debito residuo<strong>{{ euro(row.debt) }}</strong></div><div>Credito da ricevere<strong>{{ euro(row.credit) }}</strong></div></div><div class="muted">Posizione netta · debito già incluso</div><strong class="loan-main{% if row.net_position<0 %} cash-short{% endif %}">{{ euro(row.net_position) }}</strong>{% if row.uncovered %}<p class="cash-short">Spese ancora senza copertura: {{ euro(row.uncovered) }}. Questo scoperto è già compreso nella posizione netta.</p>{% endif %}</article>{% endfor %}</div>
+<p><strong>Cash complessivo delle due aziende: {{ euro(balances[-1].balance) }}</strong></p>
+<p class="muted loan-note">Se una spesa supera il cash disponibile, si calcola un prestito usando il cash dell’altra azienda. Dopo le spese, la disponibilità residua rimborsa automaticamente il debito. I trasferimenti calcolati vanno eseguiti fisicamente tra le casse. I prestiti finanziati con altri fondi registrano soltanto il debito iniziale.</p>
+<details><summary>Dettaglio incassi e spese prima dei prestiti</summary><p class="muted">Questo calcolo mostra soltanto incassi − spese, senza i trasferimenti. Non va sottratto di nuovo al cash o al debito.</p><div class="ct-scroll"><table><thead><tr><th>Azienda</th><th>Incassi contati</th><th>Spese cash</th><th>Incassi meno spese</th></tr></thead><tbody>{% for row in balances %}<tr><th>{{ row.label }}</th><td>{{ euro(row.income) }}</td><td>{{ euro(row.spent) }}</td><td>{{ euro(row.expected) }}</td></tr>{% endfor %}</tbody></table></div><h3>Incassi contati per negozio</h3><ul>{% for store in stores_order %}<li>{{ labels[store] }} · {{ euro(income_by_store.get(store,0)) }}</li>{% endfor %}</ul></details>
 </section>
 <section class="card">
 <h2>Registra prestito tra aziende</h2>
@@ -115,13 +115,12 @@
 <button class="btn">Registra prestito</button>
 </form>
 </section>
-<section class="card ct-scroll">
-<h2>Prestiti tra aziende</h2>
-{% if movements %}
-<table><thead><tr><th>Data</th><th>Movimento</th><th>Da</th><th>A</th><th>Importo</th><th>Nota</th></tr></thead><tbody>
-{% for loan in movements %}<tr><td>{{ loan.day }}</td><td>{{ loan.kind }}</td><td>{{ companies[loan.lender] }}</td><td>{{ companies[loan.borrower] }}</td><td>{{ euro(loan.amount_cents) }}</td><td>{{ loan.notes or '—' }}</td></tr>{% endfor %}
-</tbody></table>
-{% else %}<p>Nessun movimento tra aziende.</p>{% endif %}
+<section class="card loan-history" id="prestiti-giorno">
+<h2>Prestiti tra aziende · giorno per giorno</h2>
+<form method="get" class="loan-period"><label>Mese da consultare<input type="month" name="month" value="{{ selected_month }}" required></label><button class="btn2">Mostra giornate</button></form>
+<p class="muted loan-note">Ogni giornata mostra incassi, pagamenti, prestiti e rimborsi nell’ordine di calcolo. Gli orari dei singoli movimenti non sono registrati. I saldi in alto sono quelli attuali; qui sotto trovi il prima e il dopo di ogni giornata.</p>
+{% for day in timeline %}<section class="loan-day"><h3 class="loan-date">{{ day.day[8:10] }}/{{ day.day[5:7] }}/{{ day.day[:4] }}</h3><div class="loan-grid">{% for key,label in companies.items() %}<div class="loan-change"><strong>{{ label }}</strong><p>Posizione netta della giornata<br><b>{{ euro(day.before[key].net) }} → {{ euro(day.after[key].net) }}</b></p><small>A fine giornata: cash {{ euro(day.after[key].cash) }} · debito {{ euro(day.after[key].debt) }} · credito {{ euro(day.after[key].credit) }}</small></div>{% endfor %}</div>
+{% for event in day.events %}<article class="loan-event"><div class="loan-event-head"><h4>{{ event.kind }}</h4><strong>{{ euro(event.amount_cents) }}</strong></div>{% if event.lender is defined %}<p><strong>{{ companies[event.lender] }} → {{ companies[event.borrower] }}</strong></p>{% endif %}{% if event.notes %}<p class="loan-description">{{ event.notes }}</p>{% endif %}{% if event.kind=='Prestito automatico' %}<p class="muted">Il prestito copre lo scoperto: sposta cash e aumenta il debito, senza aggiungere una nuova spesa.</p>{% elif event.kind=='Prestito con altri fondi' %}<p class="muted">Nessun cash viene tolto o aggiunto all’inserimento; nasce il debito da rimborsare.</p>{% endif %}<div class="loan-grid">{% for key in event.affected %}<div class="loan-change"><strong>{{ companies[key] }}</strong><p>Posizione netta<br><b>{{ euro(event.before[key].net) }} → {{ euro(event.after[key].net) }}</b></p><small>Cash: {{ euro(event.before[key].cash) }} → {{ euro(event.after[key].cash) }}<br>Debito: {{ euro(event.before[key].debt) }} → {{ euro(event.after[key].debt) }}<br>Credito: {{ euro(event.before[key].credit) }} → {{ euro(event.after[key].credit) }}</small></div>{% endfor %}</div></article>{% endfor %}</section>{% else %}<p>Nessun movimento cash o prestito nel mese selezionato.</p>{% endfor %}
 </section>
 {% endif %}
 </div>
