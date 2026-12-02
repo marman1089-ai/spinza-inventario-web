@@ -85,3 +85,11 @@ class CompanyCashBalancesTests(unittest.TestCase):
         advance=next(m for m in moves if m['kind']=='Prestito automatico')
         self.assertIn('Idraulico (2026-11-01)',advance['notes'])
         self.assertEqual(rows[0]['net_position'],-30000)
+
+    def test_active_debt_starts_at_unfunded_expense_before_later_advance(self):
+        from app.cash_treasury import active_debt_starts
+        _,_,_,days=company_cash_balances([receipt('2026-11-03','reburger_maggio',50000)],
+            [dict(expense('2026-10-29',sc=30000),description='Spesa rimasta scoperta')],[],include_days=True)
+        starts=active_debt_starts(days)
+        self.assertEqual(starts['sc']['day'],'2026-10-29')
+        self.assertIsNone(starts['reburger'])

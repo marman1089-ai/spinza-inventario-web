@@ -254,6 +254,19 @@ def company_cash_balances(receipts, expenses, loans, include_days=False):
     result=(rows,income_by_store,list(reversed(movements)))
     return (*result,list(reversed(timeline))) if include_days else result
 
+def active_debt_starts(timeline):
+    """Start of each still-open debt/shortfall cycle, including intra-day settlements."""
+    starts={key:None for key in COMPANIES}
+    for day in reversed(timeline):
+        for index,event in enumerate(day['events']):
+            for key in COMPANIES:
+                state=event['after'][key]
+                negative=state['debt']>0 or state['cash']<0
+                if negative and starts[key] is None:starts[key]=dict(day=day['day'],event_index=index)
+                elif not negative:starts[key]=None
+    return starts
+
+
 def install(app, api):
     root = '/contanti-nei-negozi'
 
@@ -428,10 +441,12 @@ def install(app, api):
         return RedirectResponse(root+'/bilanci',303)
 
     @app.get(root+'/bilanci')
-    def cash_balances(request: Request, month: str = ""):
+    def cash_balances(request: Request, month: str = "", history: str = "month", debtor: str = ""):
         user = admin(request)
         today = api['_rome_today']().isoformat()
         selected_month=month or today[:7]
+        if history not in ('month','debt') or (debtor and debtor not in COMPANIES):
+            raise HTTPException(422,'Filtro prestiti non valido.')
         try:
             if not re.fullmatch(r'\d{4}-\d{2}',selected_month):raise ValueError()
             date.fromisoformat(selected_month+'-01')
@@ -449,9 +464,17 @@ def install(app, api):
                 SELECT * FROM cash_company_loans WHERE day<={p()} ORDER BY day,token
             ''', (today,)).fetchall()
         rows, income_by_store, movements, timeline = company_cash_balances(receipts, expenses, loans, include_days=True)
+        debt_starts=active_debt_starts(timeline)
+        selected_debtor=debtor or next((key for key in COMPANIES if debt_starts[key] is not None),'')
+        debt_start=debt_starts.get(selected_debtor) if selected_debtor else None
         loan_kinds={'Prestito automatico','Prestito registrato','Prestito con altri fondi','Rimborso automatico','Compensazione prestiti'}
-        timeline=[dict(day,events=[event for event in day['events'] if event['kind'] in loan_kinds])
-                  for day in timeline if str(day['day']).startswith(selected_month)]
-        timeline=[day for day in timeline if day['events']]
+        filtered=[]
+        for day in timeline:
+            if history=='month' and not str(day['day']).startswith(selected_month):continue
+            if history=='debt' and (not debt_start or day['day']<debt_start['day']):continue
+            events=[event for index,event in enumerate(day['events']) if event['kind'] in loan_kinds
+                    and not (history=='debt' and day['day']==debt_start['day'] and index<debt_start['event_index'])]
+            if events:filtered.append(dict(day,events=events,before=events[0]['before'] if history=='debt' else day['before']))
+        timeline=list(reversed(filtered)) if history=='debt' else filtered
         return show(request,user,'balances',balances=rows,income_by_store=income_by_store,
-                    movements=movements,timeline=timeline,selected_month=selected_month,submission=secrets.token_urlsafe(32))
+                    movements=movements,timeline=timeline,selected_month=selected_month,history=history,debt_starts=debt_starts,selected_debtor=selected_debtor,debt_start=debt_start,submission=secrets.token_urlsafe(32))
