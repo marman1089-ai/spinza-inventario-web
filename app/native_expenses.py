@@ -61,20 +61,25 @@ def view_data(db,store,today,tab,status,period,anchor,q,page,aware_day,month='',
     sid=next((key for key,value in STORE_MAP.items() if value==store),None)
     scope='global' if store=='ALL' else 'store'
     if scope=='store' and sid is None:raise HTTPException(422,'Negozio non valido.')
+    from .expense_schedule import schedules
+    planned=schedules(db)
     dashboard=legacy.global_dashboard(db,today) if scope=='global' else legacy.store_dashboard(db,sid,today)
     overview=legacy.expense_overview(db,scope,sid,today)
     candidates=[dict(r) for r in legacy.selection_candidates(db) if scope=='global' or r['store_id']==sid]
     selected_keys={r[0] for r in db.execute('SELECT selection_key FROM expense_selections')}
     for r in candidates:r['selected']=r['selection_key'] in selected_keys
     selected=[r for r in candidates if r['selected']]
+    for r in candidates:
+        if r['kind']=='payment':r['schedule']=planned.get(r['id'])
     candidate_map={(r['kind'],r['id']):r for r in candidates}
     for group in overview['groups'].values():
         for r in group:
             matching=candidate_map.get((r['kind'],r['id']))
-            if matching:r.update(selection_key=matching['selection_key'],selected=matching['selected'])
+            if matching:r.update(selection_key=matching['selection_key'],selected=matching['selected'],schedule=matching.get('schedule'))
     command_items=[r for bucket in ('overdue','today','week','later','no_date') for r in overview['groups'][bucket]]
     where='' if scope=='global' else ' AND store_id=?';args=() if scope=='global' else (sid,)
     payments=[dict(r) for r in db.execute('SELECT * FROM payments WHERE status=?'+where+' ORDER BY due_date,id',(status,*args))]
+    for r in payments:r['schedule']=planned.get(r['id'])
     if month and status=='paid':payments=[r for r in payments if str(r['paid_at'] or '').startswith(month)]
     if status=='pending':
         if distance>0:
@@ -177,6 +182,7 @@ def install(app,api):
                    'budget_limit':('POST','/api/expenses/limit'),'setup':('POST','/api/setup'),
                    'selection':('POST','/api/expenses/selection'),'payment_pay':('POST',f'/api/payments/{ident}/pay'),
                    'fixed_pay':('POST',f'/api/fixed-expenses/{ident}/pay'),'variable_order':('POST',f'/api/variable-budgets/{ident}/orders'),
+                   'payment_schedule':('POST',f'/api/payment-schedules/{ident}'),'payment_unschedule':('POST',f'/api/payment-schedules/{ident}/cancel'),
                    'payment_delete':('DELETE',f'/api/payments/{ident}'),'fixed_delete':('DELETE',f'/api/fixed-expenses/{ident}'),
                    'variable_delete':('DELETE',f'/api/variable-budgets/{ident}'),'order_delete':('DELETE',f'/api/variable-orders/{ident}')}
             if kind not in paths:raise ValueError('Operazione non disponibile.')
@@ -184,6 +190,7 @@ def install(app,api):
             if kind=='selection':payload['selected']=payload.get('selected')=='1'
             if kind in ('payment_pay','fixed_pay') or (kind=='variable_order' and payload.get('payment_status')=='paid'):
                 if payload.get('payment_method') not in ('Bonifico','Carta','Contanti'):raise ValueError('Scegli il metodo di pagamento.')
+            if kind in ('payment_schedule','payment_unschedule') and sid:payload['__scope_store_id']=sid
             if kind=='fixed_pay':payload['__expected_due']=payload.pop('expected_due','')
             payload['__native_action_token']=token
             response=await run_in_threadpool(program.execute,method,path,payload,user)

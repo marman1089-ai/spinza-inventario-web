@@ -56,6 +56,7 @@ def schema(cur):
     cur.execute('''CREATE TABLE IF NOT EXISTS expense_program_postings (
         source_key TEXT PRIMARY KEY, expense_id INTEGER, cash_token TEXT NOT NULL DEFAULT '',
         method TEXT NOT NULL, original_json TEXT NOT NULL)''')
+    cur.execute('CREATE TABLE IF NOT EXISTS expense_schedule_clock (id INTEGER PRIMARY KEY,next_date TEXT)')
     cur.execute('CREATE TABLE IF NOT EXISTS expense_native_actions (token TEXT PRIMARY KEY,method TEXT NOT NULL,path TEXT NOT NULL,applied_at TEXT NOT NULL)')
     cur.execute('''CREATE TABLE IF NOT EXISTS expense_archive_links (
         source_key TEXT PRIMARY KEY, target_key TEXT NOT NULL, username TEXT NOT NULL, linked_at TEXT NOT NULL)''')
@@ -169,7 +170,9 @@ def execute(method,path,payload,user):
         if using_postgres():cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',('expense-program',))
         else:native.execute('BEGIN IMMEDIATE')
         state=cur.execute('SELECT * FROM expense_program_state WHERE id=1'+(' FOR UPDATE' if using_postgres() else '')).fetchone()
-        if not state:raise HTTPException(409,'Il programma delle spese deve essere importato.')
+        if not state:
+            if path=='/api/payment-schedules/run':return JSONResponse({'ok':True,'recorded':[]})
+            raise HTTPException(409,'Il programma delle spese deve essere importato.')
         operation=payload.get('__native_action_token')
         if operation and cur.execute(f'SELECT token FROM expense_native_actions WHERE token={p()}',(operation,)).fetchone():return JSONResponse({'ok':True,'already_applied':True})
         if (method=='POST' and path=='/api/stores') or (method=='DELETE' and path.startswith('/api/stores/')):
@@ -180,14 +183,22 @@ def execute(method,path,payload,user):
                 if not fixed or fixed['next_due_date']!=payload['__expected_due']:return JSONResponse({'error':'Questa rata è già stata aggiornata. Ricarica la pagina.'},status_code=409)
             if method!='GET':
                 with legacy_connect() as db:before=paid_rows(db)
-            handler=Handler(path,payload)
-            getattr(handler,'do_'+method)()
-            result=handler.result
+            from . import expense_schedule
+            if path.startswith('/api/payment-schedules'):
+                if method!='POST':raise HTTPException(405,'Metodo non consentito.')
+                with legacy_connect() as db:result=expense_schedule.dispatch(path,payload,user,legacy.date.today(),stamp(),db)
+            else:
+                handler=Handler(path,payload)
+                getattr(handler,'do_'+method)()
+                result=handler.result
             if result is None:raise HTTPException(500,'Risposta del programma non disponibile.')
             if result.status_code>=400:return result
             if method!='GET':
                 with legacy_connect() as db:after=paid_rows(db)
-                sync_payments(cur,before,after,payload.get('payment_method'),user)
+                sync_payments(cur,before,after,'Bonifico' if path=='/api/payment-schedules/run' else payload.get('payment_method'),user)
+            with legacy_connect() as db:next_scheduled=expense_schedule.next_date(db)
+            if method!='GET':
+                cur.execute(f'INSERT INTO expense_schedule_clock(id,next_date) VALUES(1,{p()}) ON CONFLICT(id) DO UPDATE SET next_date=excluded.next_date',(next_scheduled,))
             updated=file.read_bytes()
             if updated!=bytes(state['data']):
                 cur.execute(f'INSERT INTO expense_program_history(revision,data,username,operation,saved_at) VALUES({",".join([p()]*5)})',
@@ -198,6 +209,7 @@ def execute(method,path,payload,user):
 
 
 def install(app,api):
+    from .expense_schedule import install_worker
     def admin(request):
         user=api['require_login'](request)
         if not user or not api['is_admin'](request):raise HTTPException(403,'Sezione riservata agli admin.')
@@ -208,6 +220,7 @@ def install(app,api):
     @app.on_event('startup')
     def init():
         with connect() as conn:schema(conn.cursor())
+    install_worker(app)
     @app.get('/spese-programma/stato')
     def index(request:Request):
         user=admin(request)
