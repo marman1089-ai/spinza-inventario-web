@@ -28,6 +28,10 @@ def ensure_schema(cur):
     cur.execute('''CREATE TABLE IF NOT EXISTS cash_store_receipts (
         store TEXT NOT NULL, day TEXT NOT NULL, amount_cents BIGINT NOT NULL,
         counted_by TEXT NOT NULL, PRIMARY KEY(store,day))''')
+    cur.execute('''CREATE TABLE IF NOT EXISTS cash_other_income (
+        token TEXT PRIMARY KEY, day TEXT NOT NULL, store TEXT NOT NULL, channel TEXT NOT NULL,
+        amount_cents BIGINT NOT NULL CHECK(amount_cents>0), recorded_by TEXT NOT NULL, recorded_at TEXT NOT NULL)''')
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_cash_other_income_day ON cash_other_income(day,store)')
     cur.execute('''CREATE TABLE IF NOT EXISTS cash_company_spending (
         token TEXT PRIMARY KEY, day TEXT NOT NULL, description TEXT NOT NULL,
         reburger_cents BIGINT NOT NULL, sc_cents BIGINT NOT NULL, recorded_by TEXT NOT NULL)''')
@@ -81,6 +85,8 @@ def events(cur):
     for row in cur.execute('SELECT e.id,e.store,e.flow_date,e.payment_method,e.amount,e.notes,e.created_by,e.ts FROM cash_entries e JOIN cash_treasury_openings b ON b.store=e.store AND CAST(e.flow_date AS TEXT)>=b.start_date').fetchall():
         if str(row['payment_method'] or '').strip().casefold() in CASH_METHODS:
             add(row['store'],row['flow_date'],amount(row['amount']),'report_income' if str(row['notes'] or '').startswith('Report chiusura #') else 'income',row['notes'] or 'Incasso contanti',row['created_by'],row['id'],row['ts'])
+    for row in cur.execute('SELECT * FROM cash_other_income').fetchall():
+        add(row['store'],row['day'],row['amount_cents'],'other_income',row['channel'],row['recorded_by'],stamp=row['recorded_at'])
     linked={r['expense_id'] for r in cur.execute("SELECT expense_id FROM cash_treasury_payments WHERE cancelled_at='' AND expense_id IS NOT NULL").fetchall()}
     unknown=[]
     for row in cur.execute('SELECT e.id,e.store,e.flow_date,e.payment_method,e.category,e.amount,e.notes,e.created_by,e.ts FROM cash_expenses e JOIN cash_treasury_openings b ON b.store=e.store AND CAST(e.flow_date AS TEXT)>=b.start_date').fetchall():
@@ -176,11 +182,12 @@ def expense_is_linked(cur,expense_id):
     return cur.execute(f"SELECT id FROM cash_treasury_payments WHERE expense_id={p()} AND cancelled_at=''",(expense_id,)).fetchone()
 
 
-def company_cash_balances(receipts, expenses, loans, include_days=False):
+def company_cash_balances(receipts, expenses, loans, include_days=False, other_income=()):
     income_by_store=defaultdict(int);income=defaultdict(int);spent=defaultdict(int)
+    other_totals=defaultdict(int)
     cash=defaultdict(int);outstanding=defaultdict(int);movements=[];timeline=[]
     partner={'sc':'reburger','reburger':'sc'}
-    days=defaultdict(lambda: {'receipts':defaultdict(int),'sources':defaultdict(list),'expenses':[],'loans':[]})
+    days=defaultdict(lambda: {'receipts':defaultdict(int),'sources':defaultdict(list),'expenses':[],'loans':[],'other_income':[]})
     causes=defaultdict(list)
 
     def snapshot():
@@ -202,6 +209,7 @@ def company_cash_balances(receipts, expenses, loans, include_days=False):
         income_by_store[row['store']]+=row['amount_cents']
         key=company(row['store']);daily=days[row['day']]
         daily['receipts'][key]+=row['amount_cents'];daily['sources'][key].append(LABELS.get(row['store'],row['store']))
+    for row in other_income:days[row['day']]['other_income'].append(row)
     for row in expenses:days[row['day']]['expenses'].append(row)
     for row in loans:days[row['day']]['loans'].append(row)
     for day,daily in sorted(days.items()):
@@ -214,6 +222,14 @@ def company_cash_balances(receipts, expenses, loans, include_days=False):
             if repayment:
                 before=snapshot();outstanding[key]-=repayment
                 transfer(day,key,partner[key],repayment,'Rimborso automatico','Incasso destinato subito al rimborso del debito verso '+COMPANIES[partner[key]],before)
+        for extra in daily['other_income']:
+            key=company(extra['store']);value=extra['amount_cents']
+            before=snapshot();other_totals[key]+=value;cash[key]+=value
+            event(day,'Altra entrata contanti',value,extra['channel']+' · '+LABELS[extra['store']],before,[key])
+            repayment=min(max(cash[key],0),outstanding[key])
+            if repayment:
+                before=snapshot();outstanding[key]-=repayment
+                transfer(day,key,partner[key],repayment,'Rimborso automatico','Altra entrata contanti destinata al rimborso: '+extra['channel'],before)
         for loan in daily['loans']:
             lender,borrower,value=loan['lender'],loan['borrower'],loan['amount_cents']
             before=snapshot();outstanding[borrower]+=value
@@ -251,7 +267,7 @@ def company_cash_balances(receipts, expenses, loans, include_days=False):
                 transfer(day,key,partner[key],repayment,'Rimborso automatico','Disponibilità residua dopo le spese destinata al debito verso '+COMPANIES[partner[key]],before)
             if cash[key]>=0:causes[key].clear()
         if include_days:timeline[-1]['after']=snapshot()
-    rows=[dict(label=label,income=income[key],spent=spent[key],expected=income[key]-spent[key],
+    rows=[dict(label=label,income=income[key],other_income=other_totals[key],spent=spent[key],expected=income[key]+other_totals[key]-spent[key],
                balance=cash[key],debt=outstanding[key],credit=outstanding[partner[key]],
                net_position=cash[key]-outstanding[key]+outstanding[partner[key]],uncovered=max(-cash[key],0)) for key,label in COMPANIES.items()]
     totals={key:sum(row[key] for row in rows) for key in rows[0] if key!='label'}
@@ -350,6 +366,7 @@ def install(app, api):
             reports=cur.execute(f"""SELECT r.store,r.closure_date,r.created_by,r.lines_json,e.lines_json AS expenses_json
                 FROM closure_reports r LEFT JOIN closure_report_expenses e ON e.report_id=r.id
                 WHERE r.closure_date<{p()}""",(last.isoformat(),)).fetchall()
+            extras=cur.execute(f'SELECT * FROM cash_other_income WHERE day>={p()} AND day<={p()} ORDER BY day DESC,recorded_at DESC,token',(first.isoformat(),last.isoformat())).fetchall()
         windows=collection_windows(reports,records)
         history=sorted((row for row in windows.values() if first.isoformat()<=row['day']<=last.isoformat()),key=lambda row:(row['day'],row['store']),reverse=True)
         current={row['store']:row for row in history if row['day']==chosen.isoformat()}
@@ -357,7 +374,7 @@ def install(app, api):
         previews=collection_windows(reports,earlier+[dict(store=store,day=chosen.isoformat(),amount_cents=None,counted_by='') for store in ORDER])
         periods={store:previews[(store,chosen.isoformat())] for store in ORDER}
         return show(request,user,'receipts',day=chosen.isoformat(),previous=previous,current=current,
-                    declared={store:periods[store]['declared'] for store in ORDER},periods=periods,history=history)
+                    declared={store:periods[store]['declared'] for store in ORDER},periods=periods,history=history,other_income=extras,other_submission=secrets.token_urlsafe(32))
 
     @app.post(root+'/incassi')
     async def save_receipts(request: Request):
@@ -375,6 +392,31 @@ def install(app, api):
                     SET amount_cents=excluded.amount_cents,counted_by=excluded.counted_by
                 """, (store,day,value,user['username']))
         return RedirectResponse(root+'/incassi?'+urlencode(dict(day=day)),303)
+
+    @app.post(root+'/altre-entrate')
+    async def save_other_income(request: Request):
+        user,form=await read_form(request)
+        day=selected_day(form.get('day')).isoformat()
+        store=str(form.get('store',''));channel=' '.join(str(form.get('channel','')).split())
+        token=str(form.get('submission',''));value=cents(form.get('amount',''))
+        if store not in ORDER or not channel or len(channel)>100 or not value or not re.fullmatch(r'[A-Za-z0-9_-]{43}',token):
+            raise HTTPException(422,'Indica negozio, nome del canale e un importo positivo.')
+        with connect() as conn:
+            cur=conn.cursor()
+            cur.execute(f'''INSERT INTO cash_other_income(token,day,store,channel,amount_cents,recorded_by,recorded_at)
+                VALUES({','.join([p()]*7)}) ON CONFLICT(token) DO NOTHING''',(token,day,store,channel,value,user['username'],now()))
+        return RedirectResponse(root+'/incassi?'+urlencode(dict(day=day))+'#altre-entrate',303)
+
+    @app.post(root+'/altre-entrate/elimina')
+    async def delete_other_income(request: Request):
+        _,form=await read_form(request)
+        day=selected_day(form.get('day')).isoformat();token=str(form.get('token',''))
+        if not re.fullmatch(r'[A-Za-z0-9_-]{43}',token):raise HTTPException(422,'Entrata non valida.')
+        with connect() as conn:
+            cur=conn.cursor()
+            cur.execute(f'DELETE FROM cash_other_income WHERE token={p()} AND day={p()}',(token,day))
+            validate_cash(cur,api['_rome_today']().isoformat())
+        return RedirectResponse(root+'/incassi?'+urlencode(dict(day=day))+'#altre-entrate',303)
 
     @app.post(root+'/incassi/elimina')
     async def delete_receipt(request: Request):
@@ -489,7 +531,8 @@ def install(app, api):
             loans = cur.execute(f'''
                 SELECT * FROM cash_company_loans WHERE day<={p()} ORDER BY day,token
             ''', (today,)).fetchall()
-        rows, income_by_store, movements, timeline = company_cash_balances(receipts, expenses, loans, include_days=True)
+            other_income=cur.execute(f'SELECT * FROM cash_other_income WHERE day<={p()} ORDER BY day,recorded_at,token',(today,)).fetchall()
+        rows, income_by_store, movements, timeline = company_cash_balances(receipts, expenses, loans, include_days=True,other_income=other_income)
         debt_starts=active_debt_starts(timeline)
         selected_debtor=debtor or next((key for key in COMPANIES if debt_starts[key] is not None),'')
         debt_start=debt_starts.get(selected_debtor) if selected_debtor else None

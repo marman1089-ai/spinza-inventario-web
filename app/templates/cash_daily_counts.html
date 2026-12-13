@@ -56,6 +56,17 @@
 <button class="btn">Salva incassi del {{ day }}</button>
 </form>
 </section>
+<section class="card" id="altre-entrate">
+<h2>Altre entrate in contanti</h2>
+<p class="muted">Soldi ricevuti da altri canali: aumentano il saldo cash, senza modificare gli incassi delle vendite o il confronto con le chiusure. Non includerli anche nel contante contato degli incassi.</p>
+<form class="ct-form" method="post" action="{{ root }}/altre-entrate">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="submission" value="{{ other_submission }}">
+<div class="ct-two"><label>Data entrata<input type="date" name="day" value="{{ day }}" max="{{ today }}" required></label><label>Negozio<select name="store" required><option value="">Scegli il negozio</option>{% for store in stores_order %}<option value="{{ store }}">{{ labels[store] }}</option>{% endfor %}</select></label></div>
+<div class="ct-two"><label>Nome del canale<input name="channel" maxlength="100" placeholder="Es. Extra Cash" required></label><label>Importo in contanti (€)<input name="amount" inputmode="decimal" pattern="[0-9]{1,9}([.,][0-9]{1,2})?" required></label></div>
+<button class="btn">Aggiungi entrata</button>
+</form>
+{% if other_income %}<details class="ct-scroll"><summary>Entrate da altri canali · {{ day[:7] }}</summary><table><thead><tr><th>Data</th><th>Negozio</th><th>Canale</th><th>Importo</th><th>Azioni</th></tr></thead><tbody>{% for row in other_income %}<tr><td>{{ row.day }}</td><td>{{ labels[row.store] }}</td><th scope="row">{{ row.channel }}</th><td>{{ euro(row.amount_cents) }}</td><td>{{ delete_action('altre-entrate',row,'Elimina entrata') }}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
+</section>
 <section class="card ct-scroll">
 <h2>Archivio incassi · {{ day[:7] }}</h2>
 {% if history %}
@@ -101,7 +112,7 @@
 <section class="card">
 <h2>Bilanci cash al {{ today[8:10] }}/{{ today[5:7] }}/{{ today[:4] }}</h2>
 <p class="muted loan-note"><strong>Cash disponibile</strong> è il denaro dopo prestiti e rimborsi automatici. <strong>Debito residuo</strong> è quanto resta da restituire: non è una seconda spesa da sottrarre. La <strong>posizione netta</strong> tiene già conto di entrambi: cash − debito + credito.</p>
-<div class="loan-grid">{% for row in balances[:2] %}<article class="loan-company"><h3>{{ row.label }}</h3><div class="muted">Cash disponibile dopo i prestiti</div><div class="loan-main{% if row.balance<0 %} cash-short{% endif %}">{{ euro(row.balance) }}</div><div class="loan-stats"><div>Debito residuo<strong>{{ euro(row.debt) }}</strong></div><div>Credito da ricevere<strong>{{ euro(row.credit) }}</strong></div></div><div class="muted">Posizione netta · debito già incluso</div><strong class="loan-main{% if row.net_position<0 %} cash-short{% endif %}">{{ euro(row.net_position) }}</strong>{% if row.uncovered %}<p class="cash-short">Spese ancora senza copertura: {{ euro(row.uncovered) }}. Questo scoperto è già compreso nella posizione netta.</p>{% endif %}{% set company_key='sc' if loop.index0==0 else 'reburger' %}{% if debt_starts[company_key] %}<p><a class="btn2" href="{{ root }}/bilanci?history=debt&debtor={{ company_key }}&month={{ selected_month }}#prestiti-giorno">Dall’inizio del debito</a></p>{% endif %}</article>{% endfor %}</div>
+<div class="loan-grid">{% for row in balances[:2] %}<article class="loan-company"><h3>{{ row.label }}</h3><div class="muted">Cash disponibile dopo i prestiti</div><div class="loan-main{% if row.balance<0 %} cash-short{% endif %}">{{ euro(row.balance) }}</div><div class="loan-stats"><div>Debito residuo<strong>{{ euro(row.debt) }}</strong></div><div>Credito da ricevere<strong>{{ euro(row.credit) }}</strong></div></div>{% if row.other_income %}<p>Altre entrate in contanti: <strong>{{ euro(row.other_income) }}</strong></p>{% endif %}<div class="muted">Posizione netta · debito già incluso</div><strong class="loan-main{% if row.net_position<0 %} cash-short{% endif %}">{{ euro(row.net_position) }}</strong>{% if row.uncovered %}<p class="cash-short">Spese ancora senza copertura: {{ euro(row.uncovered) }}. Questo scoperto è già compreso nella posizione netta.</p>{% endif %}{% set company_key='sc' if loop.index0==0 else 'reburger' %}{% if debt_starts[company_key] %}<p><a class="btn2" href="{{ root }}/bilanci?history=debt&debtor={{ company_key }}&month={{ selected_month }}#prestiti-giorno">Dall’inizio del debito</a></p>{% endif %}</article>{% endfor %}</div>
 <p><strong>Cash complessivo delle due aziende: {{ euro(balances[-1].balance) }}</strong></p>
 <p class="muted loan-note">Se una spesa supera il cash disponibile, si calcola un prestito usando il cash dell’altra azienda. Dopo le spese, la disponibilità residua rimborsa automaticamente il debito. I trasferimenti calcolati vanno eseguiti fisicamente tra le casse. I prestiti finanziati con altri fondi registrano soltanto il debito iniziale.</p>
 
