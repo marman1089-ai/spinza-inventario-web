@@ -58,14 +58,14 @@
 </section>
 <section class="card" id="altre-entrate">
 <h2>Altre entrate in contanti</h2>
-<p class="muted">Soldi ricevuti da altri canali: aumentano il saldo cash, senza modificare gli incassi delle vendite o il confronto con le chiusure. Non includerli anche nel contante contato degli incassi.</p>
+<p class="muted">Entrate indipendenti dai negozi, attribuite direttamente all’azienda: aumentano il saldo cash, senza modificare gli incassi delle vendite o il confronto con le chiusure. Non includerli anche nel contante contato degli incassi.</p>
 <form class="ct-form" method="post" action="{{ root }}/altre-entrate">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="submission" value="{{ other_submission }}">
-<div class="ct-two"><label>Data entrata<input type="date" name="day" value="{{ day }}" max="{{ today }}" required></label><label>Negozio<select name="store" required><option value="">Scegli il negozio</option>{% for store in stores_order %}<option value="{{ store }}">{{ labels[store] }}</option>{% endfor %}</select></label></div>
+<div class="ct-two"><label>Data entrata<input type="date" name="day" value="{{ day }}" max="{{ today }}" required></label><label>Azienda<select name="company" required>{% for key, label in companies.items() %}<option value="{{ key }}"{% if key == 'reburger' %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label></div>
 <div class="ct-two"><label>Nome del canale<input name="channel" maxlength="100" placeholder="Es. Extra Cash" required></label><label>Importo in contanti (€)<input name="amount" inputmode="decimal" pattern="[0-9]{1,9}([.,][0-9]{1,2})?" required></label></div>
 <button class="btn">Aggiungi entrata</button>
 </form>
-{% if other_income %}<details class="ct-scroll"><summary>Entrate da altri canali · {{ day[:7] }}</summary><table><thead><tr><th>Data</th><th>Negozio</th><th>Canale</th><th>Importo</th><th>Azioni</th></tr></thead><tbody>{% for row in other_income %}<tr><td>{{ row.day }}</td><td>{{ labels[row.store] }}</td><th scope="row">{{ row.channel }}</th><td>{{ euro(row.amount_cents) }}</td><td>{{ delete_action('altre-entrate',row,'Elimina entrata') }}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
+{% if other_income %}<details class="ct-scroll"><summary>Entrate da altri canali · {{ day[:7] }}</summary><table><thead><tr><th>Data</th><th>Azienda</th><th>Canale</th><th>Importo</th><th>Azioni</th></tr></thead><tbody>{% for row in other_income %}<tr><td>{{ row.day }}</td><td>{{ companies[row.company] }}</td><th scope="row">{{ row.channel }}</th><td>{{ euro(row.amount_cents) }}</td><td>{{ delete_action('altre-entrate',row,'Elimina entrata') }}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
 </section>
 <section class="card ct-scroll">
 <h2>Archivio incassi · {{ day[:7] }}</h2>

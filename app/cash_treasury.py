@@ -32,6 +32,13 @@ def ensure_schema(cur):
         token TEXT PRIMARY KEY, day TEXT NOT NULL, store TEXT NOT NULL, channel TEXT NOT NULL,
         amount_cents BIGINT NOT NULL CHECK(amount_cents>0), recorded_by TEXT NOT NULL, recorded_at TEXT NOT NULL)''')
     cur.execute('CREATE INDEX IF NOT EXISTS ix_cash_other_income_day ON cash_other_income(day,store)')
+    if using_postgres():
+        cur.execute("ALTER TABLE cash_other_income ADD COLUMN IF NOT EXISTS company TEXT NOT NULL DEFAULT ''")
+    elif 'company' not in {r['name'] for r in cur.execute('PRAGMA table_info(cash_other_income)').fetchall()}:
+        cur.execute("ALTER TABLE cash_other_income ADD COLUMN company TEXT NOT NULL DEFAULT ''")
+    # Preserve the amount and company when detaching older entries from shops.
+    cur.execute("UPDATE cash_other_income SET company=CASE WHEN store='spinza' THEN 'sc' ELSE 'reburger' END, store='' WHERE company=''")
+
     cur.execute('''CREATE TABLE IF NOT EXISTS cash_company_spending (
         token TEXT PRIMARY KEY, day TEXT NOT NULL, description TEXT NOT NULL,
         reburger_cents BIGINT NOT NULL, sc_cents BIGINT NOT NULL, recorded_by TEXT NOT NULL)''')
@@ -85,8 +92,6 @@ def events(cur):
     for row in cur.execute('SELECT e.id,e.store,e.flow_date,e.payment_method,e.amount,e.notes,e.created_by,e.ts FROM cash_entries e JOIN cash_treasury_openings b ON b.store=e.store AND CAST(e.flow_date AS TEXT)>=b.start_date').fetchall():
         if str(row['payment_method'] or '').strip().casefold() in CASH_METHODS:
             add(row['store'],row['flow_date'],amount(row['amount']),'report_income' if str(row['notes'] or '').startswith('Report chiusura #') else 'income',row['notes'] or 'Incasso contanti',row['created_by'],row['id'],row['ts'])
-    for row in cur.execute('SELECT * FROM cash_other_income').fetchall():
-        add(row['store'],row['day'],row['amount_cents'],'other_income',row['channel'],row['recorded_by'],stamp=row['recorded_at'])
     linked={r['expense_id'] for r in cur.execute("SELECT expense_id FROM cash_treasury_payments WHERE cancelled_at='' AND expense_id IS NOT NULL").fetchall()}
     unknown=[]
     for row in cur.execute('SELECT e.id,e.store,e.flow_date,e.payment_method,e.category,e.amount,e.notes,e.created_by,e.ts FROM cash_expenses e JOIN cash_treasury_openings b ON b.store=e.store AND CAST(e.flow_date AS TEXT)>=b.start_date').fetchall():
@@ -223,9 +228,9 @@ def company_cash_balances(receipts, expenses, loans, include_days=False, other_i
                 before=snapshot();outstanding[key]-=repayment
                 transfer(day,key,partner[key],repayment,'Rimborso automatico','Incasso destinato subito al rimborso del debito verso '+COMPANIES[partner[key]],before)
         for extra in daily['other_income']:
-            key=company(extra['store']);value=extra['amount_cents']
+            key=dict(extra).get('company') or company(extra['store']);value=extra['amount_cents']
             before=snapshot();other_totals[key]+=value;cash[key]+=value
-            event(day,'Altra entrata contanti',value,extra['channel']+' · '+LABELS[extra['store']],before,[key])
+            event(day,'Altra entrata contanti',value,extra['channel']+' · '+COMPANIES[key],before,[key])
             repayment=min(max(cash[key],0),outstanding[key])
             if repayment:
                 before=snapshot();outstanding[key]-=repayment
@@ -397,14 +402,14 @@ def install(app, api):
     async def save_other_income(request: Request):
         user,form=await read_form(request)
         day=selected_day(form.get('day')).isoformat()
-        store=str(form.get('store',''));channel=' '.join(str(form.get('channel','')).split())
+        owner=str(form.get('company',''));channel=' '.join(str(form.get('channel','')).split())
         token=str(form.get('submission',''));value=cents(form.get('amount',''))
-        if store not in ORDER or not channel or len(channel)>100 or not value or not re.fullmatch(r'[A-Za-z0-9_-]{43}',token):
-            raise HTTPException(422,'Indica negozio, nome del canale e un importo positivo.')
+        if owner not in COMPANIES or not channel or len(channel)>100 or not value or not re.fullmatch(r'[A-Za-z0-9_-]{43}',token):
+            raise HTTPException(422,'Indica azienda, nome del canale e un importo positivo.')
         with connect() as conn:
             cur=conn.cursor()
-            cur.execute(f'''INSERT INTO cash_other_income(token,day,store,channel,amount_cents,recorded_by,recorded_at)
-                VALUES({','.join([p()]*7)}) ON CONFLICT(token) DO NOTHING''',(token,day,store,channel,value,user['username'],now()))
+            cur.execute(f'''INSERT INTO cash_other_income(token,day,store,channel,amount_cents,recorded_by,recorded_at,company)
+                VALUES({','.join([p()]*8)}) ON CONFLICT(token) DO NOTHING''',(token,day,'',channel,value,user['username'],now(),owner))
         return RedirectResponse(root+'/incassi?'+urlencode(dict(day=day))+'#altre-entrate',303)
 
     @app.post(root+'/altre-entrate/elimina')
