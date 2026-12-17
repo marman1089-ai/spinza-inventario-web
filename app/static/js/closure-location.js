@@ -12,18 +12,43 @@
   if(choices[1]&&choices[1].metres-nearest.metres<Math.max(40,2*c.accuracy))return null;
   return nearest;
  }
+ function choose(form,message,other){
+  return new Promise(resolve=>{
+   const dialog=document.createElement('dialog');dialog.className='closing-location-dialog';
+   const title=document.createElement('h2');title.textContent='Controlla il negozio';
+   const text=document.createElement('p');text.textContent=message;
+   const buttons=document.createElement('div');buttons.className='row';
+   const cancel=document.createElement('button');cancel.type='button';cancel.className='btn2';cancel.textContent='Annulla';
+   const confirm=document.createElement('button');confirm.type='button';confirm.className='btn2';confirm.textContent='Conferma '+(form.dataset.storeLabel||form.elements.store.value);
+   function finish(value){dialog.close();dialog.remove();resolve(value);}
+   cancel.addEventListener('click',()=>finish(false));confirm.addEventListener('click',()=>finish(true));
+   buttons.append(cancel,confirm);
+   if(other){
+    const change=document.createElement('button');change.type='button';change.className='btn';change.textContent='Usa '+other.label;change.disabled=other.can_select===false;
+    change.addEventListener('click',()=>{
+     let original=form.querySelector('[name=location_switch_from]');
+     if(!original){original=document.createElement('input');original.type='hidden';original.name='location_switch_from';original.value=form.elements.store.value;form.append(original);}
+     form.elements.store.value=other.store;form.dataset.storeLabel=other.label;finish(true);
+    });
+    buttons.append(change);
+    if(change.disabled){const note=document.createElement('p');note.textContent='Non sei abilitato al negozio rilevato: chiedi all’admin.';dialog.append(note);}
+   }
+   dialog.prepend(title,text);dialog.append(buttons);document.body.append(dialog);
+   dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);});dialog.showModal();cancel.focus();
+  });
+ }
  async function check(form){
   const config=document.getElementById('closing-location-config');if(!config)return true;
   let shops;try{shops=JSON.parse(config.textContent);}catch(_){shops=[];}
   const selected=form.elements.store.value,label=form.dataset.storeLabel||selected;
-  const fallback=()=>window.confirm('Non è stato possibile verificare la posizione. Stai pubblicando la chiusura per '+label+'. Confermi questo negozio?');
+  const fallback=()=>choose(form,'Non è stato possibile verificare la posizione. Stai pubblicando la chiusura per '+label+'. Confermi questo negozio?',null);
   if(!shops.length||!navigator.geolocation)return fallback();
   const status=document.getElementById('closing-location-status');if(status)status.textContent='Verifica del negozio in corso…';
   try{
    const position=await new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(resolve,reject,{enableHighAccuracy:true,maximumAge:0,timeout:8000}));
    if(!Number.isFinite(position.coords.latitude)||!Number.isFinite(position.coords.longitude)||!Number.isFinite(position.coords.accuracy)||position.coords.accuracy<0||position.coords.accuracy>1000)return fallback();
    const other=locate(position,shops,selected);
-   if(other)return window.confirm('La posizione rilevata è più vicina a '+other.label+', ma stai pubblicando la chiusura per '+label+'. Sei sicuro di volerla pubblicare in '+label+'? Premi Annulla per cambiare negozio.');
+   if(other)return await choose(form,'La posizione rilevata è più vicina a '+other.label+', ma il report è per '+label+'. Puoi annullare, confermare il negozio selezionato oppure usare quello rilevato mantenendo tutti gli importi.',other);
    const distances=shops.map(s=>distance(position.coords,s)).sort((a,b)=>a-b);
    if(distances[1]!==undefined&&distances[1]-distances[0]<Math.max(40,2*position.coords.accuracy))return fallback();
    if(!shops.some(s=>s.store===selected))return fallback();

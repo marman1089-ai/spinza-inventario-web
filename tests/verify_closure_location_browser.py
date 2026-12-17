@@ -8,6 +8,8 @@ from playwright.sync_api import sync_playwright
 f=fixture.ControlTests();f.setUp()
 points=[('reburger_camaldoli',43.7687126,11.2412888),('reburger_maggio',43.7652894,11.2482198),('spinza',43.7673656,11.2460991)]
 for store,lat,lon in points:f.sql('INSERT INTO closure_store_locations VALUES(?,?,?,?)',(store,lat,lon,'testadmin'))
+f.sql("INSERT INTO user_store_access(user_id,store) VALUES(2,'spinza')")
+f.sql("INSERT INTO user_store_access(user_id,store) VALUES(2,'reburger_camaldoli')")
 f.login(2);html=f.client.get('/report-chiusura').text
 with sync_playwright() as pw:
  browser=pw.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox'])
@@ -26,21 +28,28 @@ with sync_playwright() as pw:
     p=root/'app'/path.lstrip('/');route.fulfill(body=p.read_bytes(),content_type='application/javascript' if p.suffix=='.js' else 'text/css' if p.suffix=='.css' else 'application/octet-stream');return
    route.fulfill(body='')
   context.route('**/*',handle)
-  def on_dialog(dialog):dialogs.append(dialog.message);dialog.accept() if accept[0] else dialog.dismiss()
-  page.on('dialog',on_dialog)
-  page.goto('https://testserver/report-chiusura');page.locator('[name=shift_start]').fill('10:00');page.locator('[name=shift_end]').fill('16:00');page.locator('[name=cash_fund_mode]').select_option('excluded')
+  def prepare():
+   page.goto('https://testserver/report-chiusura');page.locator('[name=shift_start]').fill('10:00');page.locator('[name=shift_end]').fill('16:00');page.locator('[name=cash_fund_mode]').select_option('excluded')
+   page.locator('[name=amount]').first.fill('123,45')
+  prepare()
   page.locator('#save-closing').click()
-  assert dialogs and 'Camaldoli' in dialogs[-1] and 'Spinza' in dialogs[-1],dialogs
-  assert not posts
-  assert page.locator('#save-closing').is_enabled()
-  page.evaluate('window.denyGPS=true')
-  page.locator('#save-closing').click();assert 'Non è stato possibile' in dialogs[-1];assert not posts
-  page.evaluate('window.denyGPS=false');accept[0]=True
-  page.locator('#save-closing').click();
-  try:page.wait_for_url('**/report-chiusura/salva',timeout=6000)
-  except Exception:
-   print('DEBUG',page.url,posts,dialogs,page.locator('#closing-form').evaluate('(f)=>Array.from(f.elements).filter(e=>e.validity&&!e.validity.valid).map(e=>[e.name,e.validationMessage])'),flush=True);raise
-  assert len(posts)==1 and 'latitude' not in posts[0] and 'longitude' not in posts[0]
-  print('GPS popup, annulla, permesso negato e invio singolo verificati',width)
+  dialog=page.locator('dialog.closing-location-dialog');dialog.wait_for()
+  assert 'Camaldoli' in dialog.inner_text() and 'Spinza' in dialog.inner_text()
+  dialog.get_by_role('button',name='Annulla',exact=True).click()
+  assert not posts and page.locator('#save-closing').is_enabled()
+  assert page.locator('[name=amount]').first.input_value()=='123,45'
+  page.evaluate('window.denyGPS=true');page.locator('#save-closing').click();dialog.wait_for()
+  assert 'Non è stato possibile' in dialog.inner_text()
+  dialog.get_by_role('button',name='Annulla',exact=True).click();assert not posts
+  page.evaluate('window.denyGPS=false');page.locator('#save-closing').click();dialog.wait_for()
+  dialog.get_by_role('button',name="Conferma Spinza Santa'Agostino",exact=True).click()
+  page.wait_for_url('**/report-chiusura/salva',timeout=6000)
+  assert len(posts)==1 and 'store=spinza' in posts[0]
+  prepare();page.locator('#save-closing').click();dialog.wait_for()
+  dialog.get_by_role('button',name='Usa Reburger Camaldoli',exact=True).click()
+  page.wait_for_url('**/report-chiusura/salva',timeout=6000)
+  assert len(posts)==2 and 'store=reburger_camaldoli' in posts[1] and 'location_switch_from=spinza' in posts[1]
+  assert '123%2C45' in posts[1] and 'latitude' not in posts[1] and 'longitude' not in posts[1]
+  print('GPS popup: annulla, conferma, cambio negozio con importi conservati e permesso negato verificati',width)
   context.close()
  browser.close()

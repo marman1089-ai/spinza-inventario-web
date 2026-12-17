@@ -202,6 +202,8 @@ def install(app, api):
             cur=conn.cursor(); names=channels(cur,selected)
             from .closure_locations import locations
             location_points=locations(cur,stores)
+            for point in location_points:
+                point['can_select']=user.get('role')=='admin' or point['store'] in user.get('allowed_stores',{scope:True})
             sql=f'SELECT * FROM closure_reports WHERE store={ph()}'; params=[selected]
             if selected_day: sql+=f' AND closure_date={ph()}'; params.append(selected_day.isoformat())
             if start: sql+=f' AND closure_date>={ph()}'; params.append(start)
@@ -510,7 +512,12 @@ def install(app, api):
     @app.post('/report-chiusura/salva')
     async def save(request:Request):
         user,scope=auth(request); form=await request.form(); check(request,form)
-        store=str(form.get('store','')); allowed(scope,store)
+        store=str(form.get('store',''))
+        switched_from=str(form.get('location_switch_from',''))
+        if switched_from:
+            if switched_from not in stores or switched_from=='ALL' or store not in stores or store=='ALL' or (user.get('role')!='admin' and (store not in user.get('allowed_stores',{}) or switched_from not in user.get('allowed_stores',{}))):
+                raise HTTPException(403,'Non sei abilitato a pubblicare in questo negozio.')
+        else:allowed(scope,store)
         submission=str(form.get('submission',''))
         if not re.fullmatch(r'[A-Za-z0-9_-]{40,60}',submission): raise HTTPException(422,'Ricarica il modulo prima di salvare.')
         with connect() as conn:
@@ -520,7 +527,9 @@ def install(app, api):
                 raise HTTPException(409,'Questo report è stato eliminato. Ricarica la pagina per inserire una nuova chiusura.')
             if using_postgres():
                 cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ('closure-reports-write',))
-            day,notes,lines,total,expenses,fund_initial=parse_report(form,channels(cur,store))
+            valid_channels=channels(cur,store)
+            if switched_from:valid_channels=list(dict.fromkeys(valid_channels+channels(cur,switched_from)))
+            day,notes,lines,total,expenses,fund_initial=parse_report(form,valid_channels)
             shift=report_shift(form)
             cur.execute(f"INSERT INTO closure_reports(store,closure_date,lines_json,total_cents,notes,created_by,created_at,submission_token) VALUES({','.join([ph()]*8)}) ON CONFLICT(submission_token) DO NOTHING RETURNING id",(store,day,json.dumps(lines,ensure_ascii=False),total,notes,user['username'],datetime.now(ZoneInfo('Europe/Rome')).isoformat(timespec='seconds'),submission))
             inserted=cur.fetchone()
@@ -541,4 +550,9 @@ def install(app, api):
             rebuild_day(cur,store,str(row['closure_date']))
             row=cur.execute(f'SELECT * FROM closure_reports WHERE id={ph()}',(row['id'],)).fetchone()
             export_report(cur,row)
+        if switched_from:
+            if user.get('role')=='admin':request.session['active_store']=store
+            else:
+                request.session['employee_store']=store
+                request.session['user']=dict(user,store=store,store_label=stores[store])
         return RedirectResponse('/report-chiusura?store='+store+'&saved=true',303)
