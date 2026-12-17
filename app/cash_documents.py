@@ -1,3 +1,4 @@
+from .recycle_bin import delete as recycle_delete
 """Dated admin receipts, independent of accounting movements."""
 import secrets
 from datetime import date
@@ -105,7 +106,7 @@ def install(app,api):
             cur=conn.cursor()
             row=cur.execute(f'SELECT store,receipt_date,filename FROM cash_expense_documents WHERE id={ph()}',(doc_id,)).fetchone()
             if not row: raise HTTPException(404,'Ricevuta non trovata.')
-            cur.execute(f'DELETE FROM cash_expense_documents WHERE id={ph()}',(doc_id,))
+            recycle_delete(cur, request, f'DELETE FROM cash_expense_documents WHERE id={ph()}', (doc_id,))
             api['_log'](cur,store=row['store'],username=user['username'],action='DOC_DELETE',category='SPESE',name=f"Ricevuta #{doc_id} · {row['receipt_date']} · {row['filename']}",delta=0)
         return RedirectResponse(root,303)
     @app.get(root+'/{doc_id}')

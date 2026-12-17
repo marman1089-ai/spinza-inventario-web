@@ -182,7 +182,11 @@ def execute(method,path,payload,user):
                 with legacy_connect() as db:fixed=db.execute('SELECT next_due_date FROM fixed_expenses WHERE id=?',(int(path.split('/')[3]),)).fetchone()
                 if not fixed or fixed['next_due_date']!=payload['__expected_due']:return JSONResponse({'error':'Questa rata è già stata aggiornata. Ricarica la pagina.'},status_code=409)
             if method!='GET':
-                with legacy_connect() as db:before=paid_rows(db)
+                with legacy_connect() as db:
+                    before=paid_rows(db)
+                    if method=='DELETE':
+                        from .recycle_bin import program_rows
+                        deleted_before=program_rows(db)
             from . import expense_schedule
             if path.startswith('/api/payment-schedules'):
                 if method!='POST':raise HTTPException(405,'Metodo non consentito.')
@@ -195,6 +199,22 @@ def execute(method,path,payload,user):
             if result.status_code>=400:return result
             if method!='GET':
                 with legacy_connect() as db:after=paid_rows(db)
+                if method=='DELETE':
+                    from .recycle_bin import program_rows,program_diff,snapshot,record
+                    from types import SimpleNamespace
+                    with legacy_connect() as db:
+                        archived=program_diff(db,deleted_before,program_rows(db))
+                    native_chunks=[]
+                    for key in before.keys()-after.keys():
+                        posting=cur.execute(f'SELECT * FROM expense_program_postings WHERE source_key={p()}',(key,)).fetchone()
+                        if posting:
+                            native_chunks.append(snapshot(cur,'expense_program_postings',f'source_key={p()}',(key,)))
+                            if posting['expense_id']:native_chunks.append(snapshot(cur,'cash_expenses',f'id={p()}',(posting['expense_id'],)))
+                            if posting['cash_token']:native_chunks.append(snapshot(cur,'cash_company_spending',f'token={p()}',(posting['cash_token'],)))
+                    if archived['chunks'] or archived['updates']:
+                        request=SimpleNamespace(session={'user':user},scope={},url=SimpleNamespace(path=path))
+                        name=next((r.get('description') or r.get('name') for c in archived['chunks'] for r in c['rows'] if r.get('description') or r.get('name')),next((u['before'].get('description') or u['before'].get('name') for u in archived['updates'] if u['before'].get('description') or u['before'].get('name')),'Spesa programmata'))
+                        record(cur,request,native_chunks,label='Programma spese · '+str(name)[:140],legacy=archived)
                 sync_payments(cur,before,after,'Bonifico' if path=='/api/payment-schedules/run' else payload.get('payment_method'),user)
             with legacy_connect() as db:next_scheduled=expense_schedule.next_date(db)
             if method!='GET':
@@ -258,9 +278,10 @@ def install(app,api):
         try:date.fromisoformat(day)
         except ValueError:raise HTTPException(422,'Indica la data reale del pagamento.')
         with connect() as conn:
-            cur=conn.cursor();schema(cur);cash_schema(cur)
+            cur=conn.cursor()
             if using_postgres():cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',('expense-program',))
             else:conn.execute('BEGIN IMMEDIATE')
+            schema(cur);cash_schema(cur)
             state=cur.execute('SELECT * FROM expense_program_state WHERE id=1'+(' FOR UPDATE' if using_postgres() else '')).fetchone()
             if not state:raise HTTPException(404)
             with local_copy(state['data']) as file:

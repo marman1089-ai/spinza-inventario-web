@@ -1,3 +1,4 @@
+from .recycle_bin import delete as recycle_delete
 import os
 import datetime
 import json
@@ -3802,8 +3803,8 @@ async def gestionale_delete_month(request: Request):
         linked=cur.execute(f"SELECT id FROM cash_expenses WHERE {where_sql} AND flow_date>={ph} AND flow_date<{ph} AND id IN (SELECT expense_id FROM cash_treasury_payments WHERE cancelled_at='' AND expense_id IS NOT NULL) LIMIT 1",params+(start_s,end_s)).fetchone()
         if linked:raise HTTPException(409,'Il mese contiene pagamenti tracciati nei contanti dei negozi. Le correzioni vanno fatte da Contanti nei negozi, senza cancellare la provenienza del denaro.')
         stats = _cash_month_delete_stats(cur, brand, month_key)
-        cur.execute(f"DELETE FROM cash_entries WHERE {where_sql} AND flow_date >= {ph} AND flow_date < {ph}", params + (start_s, end_s))
-        cur.execute(f"DELETE FROM cash_expenses WHERE {where_sql} AND flow_date >= {ph} AND flow_date < {ph} AND id NOT IN (SELECT expense_id FROM cash_treasury_payments WHERE cancelled_at='' AND expense_id IS NOT NULL)", params + (start_s, end_s))
+        recycle_delete(cur, request, f"DELETE FROM cash_entries WHERE {where_sql} AND flow_date >= {ph} AND flow_date < {ph}", params + (start_s, end_s))
+        recycle_delete(cur, request, f"DELETE FROM cash_expenses WHERE {where_sql} AND flow_date >= {ph} AND flow_date < {ph} AND id NOT IN (SELECT expense_id FROM cash_treasury_payments WHERE cancelled_at='' AND expense_id IS NOT NULL)", params + (start_s, end_s))
         log_store = brand if brand != 'ALL' else (request.session.get('active_store') or user.get('store') or 'spinza')
         _log(
             cur,
@@ -4336,7 +4337,7 @@ async def sales_report_delete_group(request: Request, group_id: int):
             ids = _sales_report_descendant_ids(cur, group_id)
             if ids:
                 placeholders = ','.join([ph] * len(ids))
-                cur.execute(f"DELETE FROM sales_report_groups WHERE id IN ({placeholders})", tuple(ids))
+                recycle_delete(cur, request, f"DELETE FROM sales_report_groups WHERE id IN ({placeholders})", tuple(ids))
         else:
             if remember_delete and base_name:
                 rule = _sales_report_rule_for_name(cur, real_store, base_name) or {}
@@ -4352,7 +4353,7 @@ async def sales_report_delete_group(request: Request, group_id: int):
                 _sales_report_apply_rules_to_existing_rows(cur, real_store, base_name, user.get('username') or 'system')
             else:
                 # Eliminazione normale: cancella la riga, ma non blocca la ricreazione/importazione futura.
-                cur.execute(f"DELETE FROM sales_report_groups WHERE id={ph}", (group_id,))
+                recycle_delete(cur, request, f"DELETE FROM sales_report_groups WHERE id={ph}", (group_id,))
                 if base_name:
                     old_rule = _sales_report_rule_for_name(cur, real_store, base_name)
                     if old_rule and int(old_rule.get('is_deleted') or 0):
@@ -4738,7 +4739,7 @@ def archived_store_delete_income(request: Request, store_key: str, entry_id: int
     with connect() as conn:
         cur = conn.cursor()
         if _is_archived_store_key(store_key, cur):
-            cur.execute(f"DELETE FROM cash_entries WHERE id={ph} AND store={ph}", (entry_id, store_key))
+            recycle_delete(cur, request, f"DELETE FROM cash_entries WHERE id={ph} AND store={ph}", (entry_id, store_key))
     return RedirectResponse(f'/gestionale/archiviati/{store_key}', status_code=HTTP_303_SEE_OTHER)
 
 
@@ -4753,7 +4754,7 @@ def archived_store_delete_expense(request: Request, store_key: str, expense_id: 
     with connect() as conn:
         cur = conn.cursor()
         if _is_archived_store_key(store_key, cur):
-            cur.execute(f"DELETE FROM cash_expenses WHERE id={ph} AND store={ph} AND id NOT IN (SELECT expense_id FROM cash_treasury_payments WHERE cancelled_at='' AND expense_id IS NOT NULL)", (expense_id, store_key))
+            recycle_delete(cur, request, f"DELETE FROM cash_expenses WHERE id={ph} AND store={ph} AND id NOT IN (SELECT expense_id FROM cash_treasury_payments WHERE cancelled_at='' AND expense_id IS NOT NULL)", (expense_id, store_key))
     return RedirectResponse(f'/gestionale/archiviati/{store_key}', status_code=HTTP_303_SEE_OTHER)
 
 
@@ -5220,7 +5221,7 @@ def cash_entries_delete(request: Request, entry_id: int):
         ).fetchone()
         if row:
             row = dict(row)
-            cur.execute(f"DELETE FROM cash_entries WHERE id={ph}", (entry_id,))
+            recycle_delete(cur, request, f"DELETE FROM cash_entries WHERE id={ph}", (entry_id,))
             _log(
                 cur,
                 store=row.get('store') or (user.get('store') or 'spinza'),
@@ -5250,7 +5251,7 @@ async def cash_payment_method_delete(request: Request):
     with connect() as conn:
         cur = conn.cursor()
         brand = _current_store_scope(request, user)
-        cur.execute(f"DELETE FROM cash_payment_methods WHERE LOWER(name)=LOWER({ph})", (clean_name,))
+        recycle_delete(cur, request, f"DELETE FROM cash_payment_methods WHERE LOWER(name)=LOWER({ph})", (clean_name,))
         _log(cur, store=(brand if brand != 'ALL' else (request.session.get('active_store') or 'spinza')), username=user['username'], action='DELETE', category='CASSA', name=f"Metodo pagamento rimosso {clean_name}", delta=0)
         conn.commit()
     return RedirectResponse('/gestionale/incassi', status_code=HTTP_303_SEE_OTHER)
@@ -5329,7 +5330,7 @@ def cash_expenses_delete(request: Request, expense_id: int):
         ).fetchone()
         if row:
             row = dict(row)
-            cur.execute(f"DELETE FROM cash_expenses WHERE id={ph} AND id NOT IN (SELECT expense_id FROM cash_treasury_payments WHERE cancelled_at='' AND expense_id IS NOT NULL)", (expense_id,))
+            recycle_delete(cur, request, f"DELETE FROM cash_expenses WHERE id={ph} AND id NOT IN (SELECT expense_id FROM cash_treasury_payments WHERE cancelled_at='' AND expense_id IS NOT NULL)", (expense_id,))
             _log(
                 cur,
                 store=row.get('store') or (user.get('store') or 'spinza'),
@@ -6233,8 +6234,8 @@ def archive_folder_delete(request: Request, folder_id: int):
         ids = _archive_descendant_ids(cur, scope, folder_id)
         if ids:
             placeholders = ",".join([ph] * len(ids))
-            cur.execute(f"DELETE FROM archive_files WHERE store={ph} AND folder_id IN ({placeholders})", (scope, *ids))
-            cur.execute(f"DELETE FROM archive_folders WHERE store={ph} AND id IN ({placeholders})", (scope, *ids))
+            recycle_delete(cur, request, f"DELETE FROM archive_files WHERE store={ph} AND folder_id IN ({placeholders})", (scope, *ids))
+            recycle_delete(cur, request, f"DELETE FROM archive_folders WHERE store={ph} AND id IN ({placeholders})", (scope, *ids))
     return RedirectResponse(_archive_back_url(parent_id, ok="Cartella e contenuto eliminati."), status_code=HTTP_303_SEE_OTHER)
 
 
@@ -6411,7 +6412,7 @@ def archive_file_delete(request: Request, file_id: int):
         if not row:
             return RedirectResponse(_archive_back_url(error="File non trovato."), status_code=HTTP_303_SEE_OTHER)
         folder_id = row.get("folder_id")
-        cur.execute(f"DELETE FROM archive_files WHERE id={ph} AND store={ph}", (int(file_id), scope))
+        recycle_delete(cur, request, f"DELETE FROM archive_files WHERE id={ph} AND store={ph}", (int(file_id), scope))
     return RedirectResponse(_archive_back_url(folder_id, ok="File eliminato."), status_code=HTTP_303_SEE_OTHER)
 
 
@@ -6615,10 +6616,7 @@ async def updates_delete(request: Request, update_id: int):
         if msg_preview is None:
             msg_preview = ""
 
-        cur.execute(
-            f"DELETE FROM updates WHERE id={ph}",
-            (int(update_id),),
-        )
+        recycle_delete(cur, request, f"DELETE FROM updates WHERE id={ph}", (int(update_id),))
 
         st = request.session.get("active_store") if request.session.get("active_store") else (user.get("store") or "spinza")
         _log(
@@ -7225,10 +7223,7 @@ def item_delete(request: Request, item_id: int, store: str = Form(""), next_url:
         ).fetchone()
         if row:
             area_row = (row.get("area") or "prodotti")
-            cur.execute(
-                f"DELETE FROM products WHERE store={ph} AND area={ph} AND category={ph} AND name={ph}",
-                (effective_store, area_row, row["category"], row["name"]),
-            )
+            recycle_delete(cur, request, f"DELETE FROM products WHERE store={ph} AND area={ph} AND category={ph} AND name={ph}", (effective_store, area_row, row["category"], row["name"]))
             cur.execute(
                 f"INSERT INTO logs(ts, store, username, action, category, name, delta, area) VALUES({now},{ph},{ph},{ph},{ph},{ph},{ph},{ph})",
                 (effective_store, user["username"], "DELETE", row["category"], row["name"], 0.0, area_row),
@@ -7807,13 +7802,13 @@ def closures_delete(request: Request, doc_id: int):
             if not _can_delete_uploaded_document(user, info):
                 return PlainTextResponse("Puoi eliminare solo i tuoi file nel giorno del caricamento (ora italiana).", status_code=403)
             if store == "ALL" and is_admin(request):
-                cur.execute(f"DELETE FROM closures WHERE id={ph}", (int(doc_id),))
+                recycle_delete(cur, request, f"DELETE FROM closures WHERE id={ph}", (int(doc_id),))
                 store_for_log = info["store"]
             else:
-                cur.execute(f"DELETE FROM closures WHERE id={ph} AND store={ph}", (int(doc_id), store))
+                recycle_delete(cur, request, f"DELETE FROM closures WHERE id={ph} AND store={ph}", (int(doc_id), store))
                 store_for_log = store
 
-            cur.execute(f'DELETE FROM admin_document_reviews WHERE kind={ph} AND doc_id={ph}',('chiusure',doc_id))
+            recycle_delete(cur, request, f'DELETE FROM admin_document_reviews WHERE kind={ph} AND doc_id={ph}', ('chiusure',doc_id))
             cur.execute(
                 f"INSERT INTO logs(ts, store, username, action, category, name, delta) VALUES({now},{ph},{ph},{ph},{ph},{ph},{ph})",
                 (store_for_log, user["username"], "DELETE", "CHIUSURE", str(info.get("closure_date") or ""), 0.0),
@@ -7975,13 +7970,13 @@ def secondary_expenses_delete(request: Request, doc_id: int):
             if not _can_delete_uploaded_document(user, info):
                 return PlainTextResponse("Puoi eliminare solo i tuoi file nel giorno del caricamento (ora italiana).", status_code=403)
             if store == "ALL" and is_admin(request):
-                cur.execute(f"DELETE FROM secondary_expenses WHERE id={ph}", (int(doc_id),))
+                recycle_delete(cur, request, f"DELETE FROM secondary_expenses WHERE id={ph}", (int(doc_id),))
                 store_for_log = info["store"]
             else:
-                cur.execute(f"DELETE FROM secondary_expenses WHERE id={ph} AND store={ph}", (int(doc_id), store))
+                recycle_delete(cur, request, f"DELETE FROM secondary_expenses WHERE id={ph} AND store={ph}", (int(doc_id), store))
                 store_for_log = store
 
-            cur.execute(f'DELETE FROM admin_document_reviews WHERE kind={ph} AND doc_id={ph}',('spese-secondarie',doc_id))
+            recycle_delete(cur, request, f'DELETE FROM admin_document_reviews WHERE kind={ph} AND doc_id={ph}', ('spese-secondarie',doc_id))
             cur.execute(
                 f"INSERT INTO logs(ts, store, username, action, category, name, delta) VALUES({now},{ph},{ph},{ph},{ph},{ph},{ph})",
                 (store_for_log, user["username"], "DELETE", "SPESE", str(info.get("expense_date") or ""), 0.0),
@@ -8243,7 +8238,7 @@ def orders_queue_delete(request: Request, queue_id: int = Form(...)):
                 (int(queue_id),),
             ).fetchone()
             if info:
-                cur.execute(f"DELETE FROM order_queue WHERE id={ph}", (int(queue_id),))
+                recycle_delete(cur, request, f"DELETE FROM order_queue WHERE id={ph}", (int(queue_id),))
                 _log(
                     cur,
                     store=info["store"],
@@ -8261,7 +8256,7 @@ def orders_queue_delete(request: Request, queue_id: int = Form(...)):
             if info:
                 if not _can_delete_order_request(user, info):
                     raise HTTPException(403, "Puoi eliminare solo le richieste che hai inserito oggi.")
-                cur.execute(f"DELETE FROM order_queue WHERE id={ph} AND store={ph}", (int(queue_id), store))
+                recycle_delete(cur, request, f"DELETE FROM order_queue WHERE id={ph} AND store={ph}", (int(queue_id), store))
                 _log(
                     cur,
                     store=store,
@@ -9367,14 +9362,14 @@ def invoices_delete(request: Request, doc_id: int):
             if not _can_delete_uploaded_document(user, info):
                 return PlainTextResponse("Puoi eliminare solo i tuoi file nel giorno del caricamento (ora italiana).", status_code=403)
             if store == "ALL" and is_admin(request):
-                cur.execute(f"DELETE FROM invoices_docs WHERE id={ph}", (int(doc_id),))
+                recycle_delete(cur, request, f"DELETE FROM invoices_docs WHERE id={ph}", (int(doc_id),))
                 store_for_log = info["store"]
             else:
-                cur.execute(f"DELETE FROM invoices_docs WHERE id={ph} AND store={ph}", (int(doc_id), store))
+                recycle_delete(cur, request, f"DELETE FROM invoices_docs WHERE id={ph} AND store={ph}", (int(doc_id), store))
                 store_for_log = store
 
             # log: modulo fatture
-            cur.execute(f'DELETE FROM admin_document_reviews WHERE kind={ph} AND doc_id={ph}',('fatture',doc_id))
+            recycle_delete(cur, request, f'DELETE FROM admin_document_reviews WHERE kind={ph} AND doc_id={ph}', ('fatture',doc_id))
             cur.execute(
                 f"INSERT INTO logs(ts, store, username, action, category, name, delta) VALUES({now},{ph},{ph},{ph},{ph},{ph},{ph})",
                 (store_for_log, user["username"], "DELETE", "FATTURE", f'{info.get("supplier") or ""} {info.get("doc_date") or ""}'.strip(), 0.0),
@@ -10166,9 +10161,11 @@ async def delete_inventory_report(request: Request, count_id: int):
                 if start and middle and middle['received'] is not None and line['received'] is not None:
                     received=float(middle['received'])+float(line['received'])
                     outgoing=previous+received-float(line['observed'])
+                from .recycle_bin import record as recycle_record
+                recycle_record(c,request,[],label='Report inventario · '+str(head['counted_at']),updates=[dict(table='inventory_period_count_lines',before=dict(line),after=dict(line,previous=previous,received=received,outgoing=outgoing))])
                 c.execute(f'UPDATE inventory_period_count_lines SET previous={ph},received={ph},outgoing={ph} WHERE id={ph}',(previous,received,outgoing,line['id']))
-        c.execute(f'DELETE FROM inventory_period_count_lines WHERE count_id={ph}',(count_id,))
-        c.execute(f'DELETE FROM inventory_period_count_headers WHERE id={ph} AND store={ph} AND area={ph}',(count_id,store,area))
+        recycle_delete(c,request,f'DELETE FROM inventory_period_count_lines WHERE count_id={ph}',(count_id,))
+        recycle_delete(c,request,f'DELETE FROM inventory_period_count_headers WHERE id={ph} AND store={ph} AND area={ph}',(count_id,store,area))
         _log(c,store=store,username=user['username'],action='REPORT_INVENTARIO_ELIMINATO',category='REPORT',name=f"Report #{count_id} · {area} · {head['counted_at']}",delta=0)
     return RedirectResponse('/inventario/report?'+urlencode({'store':store,'area':area,'deleted':'1'}),status_code=303)
 
@@ -10276,3 +10273,6 @@ install_closure_verification(app, globals())
 
 from .closure_locations import install as install_closure_locations
 install_closure_locations(app, globals())
+
+from .recycle_bin import install as install_recycle_bin
+install_recycle_bin(app, globals())

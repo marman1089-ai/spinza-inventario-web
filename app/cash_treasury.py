@@ -1,3 +1,4 @@
+from .recycle_bin import delete as recycle_delete
 """Physical cash by store, expense funding and inter-company advances (integer cents)."""
 import json
 import re
@@ -419,7 +420,7 @@ def install(app, api):
         if not re.fullmatch(r'[A-Za-z0-9_-]{43}',token):raise HTTPException(422,'Entrata non valida.')
         with connect() as conn:
             cur=conn.cursor()
-            cur.execute(f'DELETE FROM cash_other_income WHERE token={p()} AND day={p()}',(token,day))
+            recycle_delete(cur, request, f'DELETE FROM cash_other_income WHERE token={p()} AND day={p()}', (token,day))
             validate_cash(cur,api['_rome_today']().isoformat())
         return RedirectResponse(root+'/incassi?'+urlencode(dict(day=day))+'#altre-entrate',303)
 
@@ -431,10 +432,7 @@ def install(app, api):
             raise HTTPException(422, 'Indica il negozio e la data del conteggio.')
         day = selected_day(form['day']).isoformat()
         with connect() as conn:
-            conn.cursor().execute(
-                f"DELETE FROM cash_store_receipts WHERE store={p()} AND day={p()}",
-                (store, day),
-            )
+            recycle_delete(conn.cursor(), request, f"DELETE FROM cash_store_receipts WHERE store={p()} AND day={p()}", (store, day))
         return RedirectResponse(root+'/incassi?'+urlencode(dict(day=day)),303)
 
     @app.get(root+'/spese')
@@ -482,10 +480,7 @@ def install(app, api):
             raise HTTPException(422, 'Ricarica lâ€™archivio delle spese.')
         day = selected_day(form['day']).isoformat()
         with connect() as conn:
-            conn.cursor().execute(
-                f"DELETE FROM cash_company_spending WHERE token={p()} AND day={p()}",
-                (token, day),
-            )
+            recycle_delete(conn.cursor(), request, f"DELETE FROM cash_company_spending WHERE token={p()} AND day={p()}", (token, day))
         return RedirectResponse(root+'/spese?'+urlencode(dict(day=day)),303)
 
     @app.post(root+'/bilanci/prestiti')

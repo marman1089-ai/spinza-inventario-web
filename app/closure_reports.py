@@ -1,3 +1,4 @@
+from .recycle_bin import delete as recycle_delete
 """Manual closing reports: integer cents and store-scoped persistent channels."""
 import json
 import calendar
@@ -29,6 +30,8 @@ def init_reports():
             report_id INTEGER PRIMARY KEY, reviewed_at TEXT, reviewed_by TEXT)''')
         from .closure_locations import schema as location_schema
         location_schema(cur)
+        from .recycle_bin import schema as recycle_schema
+        recycle_schema(cur)
         cur.execute(f"CREATE TABLE IF NOT EXISTS closure_reports (id {ident}, store TEXT NOT NULL, closure_date TEXT NOT NULL, lines_json TEXT NOT NULL, total_cents BIGINT NOT NULL, notes TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, submission_token TEXT NOT NULL UNIQUE)")
         cur.execute('CREATE INDEX IF NOT EXISTS ix_closure_reports_scope ON closure_reports(store,closure_date)')
         cur.execute('CREATE TABLE IF NOT EXISTS closure_report_cumulative (report_id INTEGER PRIMARY KEY, lines_json TEXT NOT NULL)')
@@ -152,6 +155,7 @@ def install(app, api):
                 if exported:
                     export_report(cur,dict(row,lines_json=payload,total_cents=total))
 
+    api['_recycle_rebuild_closure']=rebuild_day
     @app.on_event('startup')
     def startup_reports():
         init_reports()
@@ -295,7 +299,7 @@ def install(app, api):
             raise HTTPException(422,'POS e Cash sono canali di base e non possono essere eliminati.')
         with connect() as conn:
             # Historical report snapshots and accounting entries remain intact.
-            conn.cursor().execute(f'DELETE FROM closure_report_channels WHERE store={ph()} AND channel_key={ph()}',(store,key))
+            recycle_delete(conn.cursor(), request, f'DELETE FROM closure_report_channels WHERE store={ph()} AND channel_key={ph()}', (store,key))
         return RedirectResponse('/report-chiusura?store='+store,303)
     @app.post('/report-chiusura/elimina')
     async def delete_report(request:Request):
@@ -318,20 +322,18 @@ def install(app, api):
             # Match the complete report reference, never #1 against #10.
             prefix=f"Report chiusura #{report_id}"
             income_prefixes=(prefix+' · ',prefix+' Â· ')
-            cur.execute(f'DELETE FROM cash_entries WHERE store={ph()} AND flow_date={ph()} AND (notes={ph()} OR substr(notes,1,{ph()})={ph()} OR substr(notes,1,{ph()})={ph()})',
-                        (store,row['closure_date'],prefix,len(income_prefixes[0]),income_prefixes[0],len(income_prefixes[1]),income_prefixes[1]))
+            recycle_delete(cur, request, f'DELETE FROM cash_entries WHERE store={ph()} AND flow_date={ph()} AND (notes={ph()} OR substr(notes,1,{ph()})={ph()} OR substr(notes,1,{ph()})={ph()})', (store,row['closure_date'],prefix,len(income_prefixes[0]),income_prefixes[0],len(income_prefixes[1]),income_prefixes[1]))
             expense_prefix=prefix+' - '
-            cur.execute(f'DELETE FROM cash_expenses WHERE store={ph()} AND flow_date={ph()} AND substr(notes,1,{ph()})={ph()}',
-                        (store,row['closure_date'],len(expense_prefix),expense_prefix))
+            recycle_delete(cur, request, f'DELETE FROM cash_expenses WHERE store={ph()} AND flow_date={ph()} AND substr(notes,1,{ph()})={ph()}', (store,row['closure_date'],len(expense_prefix),expense_prefix))
             cur.execute(f'INSERT INTO closure_report_deleted_tokens(submission_token) VALUES({ph()}) ON CONFLICT(submission_token) DO NOTHING',(row['submission_token'],))
-            cur.execute(f'DELETE FROM closure_report_cash_checks WHERE report_id={ph()}',(report_id,))
-            cur.execute(f'DELETE FROM closure_report_cash_funds WHERE report_id={ph()}',(report_id,))
-            cur.execute(f'DELETE FROM closure_report_expenses WHERE report_id={ph()}',(report_id,))
-            cur.execute(f'DELETE FROM closure_report_exports WHERE report_id={ph()}',(report_id,))
-            cur.execute(f'DELETE FROM closure_report_reviews WHERE report_id={ph()}',(report_id,))
-            cur.execute(f'DELETE FROM closure_report_cumulative WHERE report_id={ph()}',(report_id,))
-            cur.execute(f'DELETE FROM closure_report_shifts WHERE report_id={ph()}',(report_id,))
-            cur.execute(f'DELETE FROM closure_reports WHERE id={ph()} AND store={ph()}',(report_id,store))
+            recycle_delete(cur, request, f'DELETE FROM closure_report_cash_checks WHERE report_id={ph()}', (report_id,))
+            recycle_delete(cur, request, f'DELETE FROM closure_report_cash_funds WHERE report_id={ph()}', (report_id,))
+            recycle_delete(cur, request, f'DELETE FROM closure_report_expenses WHERE report_id={ph()}', (report_id,))
+            recycle_delete(cur, request, f'DELETE FROM closure_report_exports WHERE report_id={ph()}', (report_id,))
+            recycle_delete(cur, request, f'DELETE FROM closure_report_reviews WHERE report_id={ph()}', (report_id,))
+            recycle_delete(cur, request, f'DELETE FROM closure_report_cumulative WHERE report_id={ph()}', (report_id,))
+            recycle_delete(cur, request, f'DELETE FROM closure_report_shifts WHERE report_id={ph()}', (report_id,))
+            recycle_delete(cur, request, f'DELETE FROM closure_reports WHERE id={ph()} AND store={ph()}', (report_id,store))
             rebuild_day(cur,store,str(row['closure_date']))
             api['_log'](cur,store=store,username=user['username'],action='DELETE',category='CASSA',name=prefix+' - eliminato con entrate e uscite collegate',delta=0)
         return RedirectResponse('/report-chiusura?'+urlencode(dict(store=store,deleted='true'))+'#closing-history',303)
