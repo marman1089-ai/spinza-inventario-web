@@ -65,7 +65,19 @@
   }
   form.addEventListener('input',()=>{dirty=true;update();});
   form.addEventListener('change',()=>{dirty=true;update();});
-  form.addEventListener('submit',event=>{update();if(!form.reportValidity()){event.preventDefault();return;}dirty=false;document.getElementById('save-closing').disabled=true;});
+  let checkingLocation=false,locationConfirmed=false;
+  form.addEventListener('submit',async event=>{
+    update();if(!form.reportValidity()){event.preventDefault();return;}
+    if(window.checkClosureLocation&&!locationConfirmed){
+      event.preventDefault();window.SpinzaUIFinishLoading?.();if(checkingLocation)return;
+      checkingLocation=true;const button=document.getElementById('save-closing');button.disabled=true;
+      let confirmed=false;
+      try{confirmed=await window.checkClosureLocation(form);}finally{checkingLocation=false;button.disabled=false;}
+      if(!confirmed)return;
+      locationConfirmed=true;setTimeout(()=>form.requestSubmit(button),0);return;
+    }
+    dirty=false;document.getElementById('save-closing').disabled=true;
+  });
   document.querySelectorAll('.closing-add form,.closing-channel-action').forEach(channelForm=>{
     channelForm.addEventListener('submit',event=>{
       if(dirty&&!window.confirm('Hai importi o note non salvati. Continuando perderai queste modifiche. Vuoi continuare?')){event.preventDefault();return;}

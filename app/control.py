@@ -337,6 +337,11 @@ def install(app, api):
         user,store=auth(request)
         with connect() as conn:
             cur=conn.cursor();source(cur,kind,doc_id,store)
+            if kind=='chiusure':
+                from .closure_privacy import can_view_closure
+                owner=cur.execute(f'SELECT uploaded_by FROM closures WHERE id={ph()}',(doc_id,)).fetchone()
+                if not can_view_closure(user,owner['uploaded_by']):
+                    raise HTTPException(403,'Chiusura riservata all’autore e agli admin.')
             job=cur.execute(f'SELECT state,error FROM document_ai_jobs WHERE kind={ph()} AND doc_id={ph()}',(kind,doc_id)).fetchone()
             row=cur.execute(f'SELECT revision FROM digital_documents WHERE kind={ph()} AND doc_id={ph()}',(kind,doc_id)).fetchone()
         return JSONResponse(dict(state=job['state'] if job else 'none',error=job['error'] if job else '',revision=row['revision'] if row else 0,configured=bool(os.getenv('OPENAI_API_KEY'))))

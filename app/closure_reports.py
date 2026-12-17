@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from fastapi import Request, HTTPException
 from fastapi.responses import RedirectResponse
+from .closure_privacy import can_view_closure
 from .db import connect, using_postgres
 
 
@@ -26,6 +27,8 @@ def init_reports():
         cur.execute('CREATE TABLE IF NOT EXISTS closure_report_channels (store TEXT NOT NULL, name TEXT NOT NULL, channel_key TEXT NOT NULL, PRIMARY KEY(store,channel_key))')
         cur.execute('''CREATE TABLE IF NOT EXISTS closure_report_reviews (
             report_id INTEGER PRIMARY KEY, reviewed_at TEXT, reviewed_by TEXT)''')
+        from .closure_locations import schema as location_schema
+        location_schema(cur)
         cur.execute(f"CREATE TABLE IF NOT EXISTS closure_reports (id {ident}, store TEXT NOT NULL, closure_date TEXT NOT NULL, lines_json TEXT NOT NULL, total_cents BIGINT NOT NULL, notes TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, submission_token TEXT NOT NULL UNIQUE)")
         cur.execute('CREATE INDEX IF NOT EXISTS ix_closure_reports_scope ON closure_reports(store,closure_date)')
         cur.execute('CREATE TABLE IF NOT EXISTS closure_report_cumulative (report_id INTEGER PRIMARY KEY, lines_json TEXT NOT NULL)')
@@ -177,6 +180,7 @@ def install(app, api):
                 except ValueError: raise HTTPException(422,'Data non valida.')
         if start and end and start>end: raise HTTPException(422,'Periodo non valido.')
         if selected == 'ALL':
+            if user.get('role')!='admin': raise HTTPException(403,'Riepilogo riservato agli admin.')
             first=anchor.isoformat(); last=anchor.replace(day=calendar.monthrange(anchor.year,anchor.month)[1]).isoformat()
             lo=day or start or first; hi=day or end or last
             with connect() as conn:
@@ -196,6 +200,8 @@ def install(app, api):
             return api['render']('closure_reports_all.html',user=user,brand=scope,stores=stores,sections=sections,days=list(reversed(days)),start=lo,end=hi,month=anchor.strftime('%Y-%m'))
         with connect() as conn:
             cur=conn.cursor(); names=channels(cur,selected)
+            from .closure_locations import locations
+            location_points=locations(cur,stores)
             sql=f'SELECT * FROM closure_reports WHERE store={ph()}'; params=[selected]
             if selected_day: sql+=f' AND closure_date={ph()}'; params.append(selected_day.isoformat())
             if start: sql+=f' AND closure_date>={ph()}'; params.append(start)
@@ -229,6 +235,13 @@ def install(app, api):
         cumulative_by_id={r['report_id']:json.loads(r['lines_json']) for r in cumulative_rows}
         shifts_by_id={r['report_id']:r for r in shift_rows}
         for r in rows:
+            r['can_view_values']=can_view_closure(user,r['created_by'])
+            if not r['can_view_values']:
+                # Drop values from the render context as well as hiding the controls.
+                r['total_cents']=0;r['lines_json']='[]';r['notes']=''
+                r['lines']=[];r['expenses']=[];r['shift']=shifts_by_id.get(r['id'])
+                r['can_delete']=False
+                continue
             r['cumulative']=cumulative_by_id.get(r['id'])
             r['shift']=shifts_by_id.get(r['id'])
             r['lines']=json.loads(r['lines_json'])
@@ -250,12 +263,14 @@ def install(app, api):
         for row in rows:
             group=daily_reports.setdefault(str(row['closure_date']),dict(day=str(row['closure_date']),reports=[],total=0,channels={}))
             group['reports'].append(row)
+            if not row['can_view_values']: continue
             group['total']+=row['total_cents']
             for line in row['lines']:
                 group['channels'][line['name']]=group['channels'].get(line['name'],0)+line['cents']
         for group in daily_reports.values():
+            group['can_view_values']=all(row['can_view_values'] for row in group['reports'])
             group['reports'].sort(key=lambda row: (row['shift']['start_time'] if row['shift'] else '',row['id']))
-        return api['render']('closure_reports.html',daily_reports=list(daily_reports.values()),**calendar_ctx,request=request,user=user,brand=scope,stores=stores,selected=selected,channels=names,rows=rows,start=start,end=end,saved=saved,deleted=deleted,today=datetime.now(ZoneInfo('Europe/Rome')).date().isoformat(),csrf=token(request),submission=secrets.token_urlsafe(32),period_total=sum(r['total_cents'] for r in rows))
+        return api['render']('closure_reports.html',can_view_period=all(r['can_view_values'] for r in rows),location_points=location_points,daily_reports=list(daily_reports.values()),**calendar_ctx,request=request,user=user,brand=scope,stores=stores,selected=selected,channels=names,rows=rows,start=start,end=end,saved=saved,deleted=deleted,today=datetime.now(ZoneInfo('Europe/Rome')).date().isoformat(),csrf=token(request),submission=secrets.token_urlsafe(32),period_total=sum(r['total_cents'] for r in rows))
     @app.post('/report-chiusura/canali')
     async def add_channel(request:Request):
         user,scope=auth(request); form=await request.form(); check(request,form)

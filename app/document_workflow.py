@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException, Request
 from fastapi.responses import RedirectResponse, Response, JSONResponse
 from .db import connect, using_postgres
+from .closure_privacy import can_view_closure
 from .document_jobs import KINDS, p, enqueue, start_worker
 
 
@@ -50,6 +51,8 @@ def install(app, api):
             details=json.loads(row['details_json']) if row['details_json'] else {}
         if not row or (store!='ALL' and row['store']!=store):
             raise HTTPException(404,'Documento non trovato.')
+        if kind=='chiusure' and not can_view_closure(user,row['uploaded_by']):
+            raise HTTPException(403,'Gli importi delle chiusure sono riservati all’autore e agli admin.')
         if user['role']!='admin' and submission and submission['state']!='confirmed' and submission['username']!=user['username']:
             raise HTTPException(403,'Invio non ancora confermato.')
         return user,row,submission,doc,job,details
@@ -78,7 +81,7 @@ def install(app, api):
         if kind not in KINDS:raise HTTPException(404,'Tipo documento non trovato.')
         scope=api['_effective_store'](request,user);table=KINDS[kind][0]
         with connect() as conn:
-            row=conn.cursor().execute(f"""SELECT d.store,s.username,s.state AS submission,
+            row=conn.cursor().execute(f"""SELECT d.store,d.uploaded_by,s.username,s.state AS submission,
                 COALESCE(j.state,'none') AS state,COALESCE(j.error,'') AS error,COALESCE(x.revision,0) AS revision,x.doc_date,x.supplier
                 FROM {table} d
                 LEFT JOIN document_submissions s ON s.kind={p()} AND s.doc_id=d.id
@@ -86,6 +89,8 @@ def install(app, api):
                 LEFT JOIN digital_documents x ON x.kind={p()} AND x.doc_id=d.id
                 WHERE d.id={p()}""",(kind,kind,kind,doc_id)).fetchone()
         if not row or (scope!='ALL' and scope!=row['store']):raise HTTPException(404,'Documento non trovato.')
+        if kind=='chiusure' and not can_view_closure(user,row['uploaded_by']):
+            raise HTTPException(403,'Gli importi delle chiusure sono riservati all’autore e agli admin.')
         if user['role']!='admin' and row['submission'] and row['submission']!='confirmed' and row['username']!=user['username']:
             raise HTTPException(403,'Invio non ancora confermato.')
         return JSONResponse({key:row[key] for key in ('state','error','revision','doc_date','supplier')}|{'submission':row['submission'] or 'legacy'},headers={'Cache-Control':'no-store'})

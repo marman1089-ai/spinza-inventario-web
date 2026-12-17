@@ -7635,14 +7635,16 @@ def closures_page(request: Request, q: str = ""):
             sql += f" AND CAST(closure_date AS TEXT) LIKE {ph}"
             params.append(f"%{q}%")
 
-        if not is_admin(request):
-            sql += " AND (" + available_document('chiusure') + f" OR uploaded_by={ph})"
-            params.append(user["username"])
         pending_ids = {r["doc_id"] for r in cur.execute(
             f"SELECT doc_id FROM admin_document_reviews WHERE kind={ph} AND reviewed_at IS NULL", ('chiusure',)
         ).fetchall()}
         sql += " ORDER BY store, closure_date DESC, id DESC" if store == "ALL" else " ORDER BY closure_date DESC, id DESC"
         rows = cur.execute(sql, tuple(params)).fetchall()
+    from .closure_privacy import can_view_closure
+    for row in rows:
+        row['can_view_values']=can_view_closure(user,row['uploaded_by'])
+        if not row['can_view_values']:
+            row['filename']=''
     active_store = request.session.get("active_store") if is_admin(request) else None
     caricato = request.session.get("upload_notice") == "chiusure"
     if caricato:
@@ -10271,3 +10273,6 @@ install_native_expenses(app, globals())
 
 from .closure_verification import install as install_closure_verification
 install_closure_verification(app, globals())
+
+from .closure_locations import install as install_closure_locations
+install_closure_locations(app, globals())
