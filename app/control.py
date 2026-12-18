@@ -267,13 +267,17 @@ def install(app, api):
             job = cur.execute(f'SELECT * FROM document_ai_jobs WHERE kind={ph()} AND doc_id={ph()}',(kind,doc_id)).fetchone()
             ai_comparison = json.loads(job['extracted_json']) if user['role']=='admin' and job and job['extracted_json'] else None
             products = cur.execute(f'SELECT id,name,category,area,location,unit FROM products WHERE store={ph()} ORDER BY area,name,location',(src['store'],)).fetchall() if kind=='fatture' else []
+            closing_details={}
+            if kind=='chiusure':
+                detail_row=cur.execute(f"SELECT details_json FROM document_details WHERE kind='chiusure' AND doc_id={ph()}",(doc_id,)).fetchone()
+                closing_details=json.loads(detail_row['details_json']) if detail_row else {}
             applied = cur.execute(f'SELECT id FROM invoice_imports WHERE store={ph()} AND invoice_doc_id={ph()}',(src['store'],doc_id)).fetchone() if kind=='fatture' else None
         for ln in doc['lines']:
             matches = [p for p in products if p['name'].strip().casefold()==ln.get('description','').strip().casefold()]
             if len(matches)==1 and str(matches[0]['unit']).strip().casefold()==str(ln.get('unit') or '').strip().casefold():
                 ln.setdefault('product_id',matches[0]['id'])
                 ln.setdefault('stock_qty',ln.get('qty'))
-        return render('digital_document.html',**ctx(user,store,doc=doc,src=src,kind=kind,label=KINDS[kind][2],products=products,applied=bool(applied),message=message,ai_ready=bool(os.getenv('OPENAI_API_KEY')),job=job,ai_comparison=ai_comparison,can_correct=doc['revision']>0))
+        return render('digital_document.html',**ctx(user,store,doc=doc,src=src,kind=kind,label=KINDS[kind][2],products=products,applied=bool(applied),message=message,closing_details=closing_details,ai_ready=bool(os.getenv('OPENAI_API_KEY')),job=job,ai_comparison=ai_comparison,can_correct=doc['revision']>0))
 
     def persist(cur, kind, src, d, revision, username):
         values = (kind,src['id'],src['store'],d['doc_date'],d['supplier'],d['amount'],d['currency'],
@@ -426,6 +430,18 @@ def install(app, api):
             cur.execute(f'INSERT INTO digital_document_versions(kind,doc_id,store,changed_by,changed_at,before_json,after_json) VALUES({",".join([ph()]*7)})',
                 (kind,doc_id,src['store'],user['username'],timestamp(),json.dumps(old,ensure_ascii=False,default=str),json.dumps(d,ensure_ascii=False)))
             persist(cur,kind,src,d,old['revision'],user['username'])
+            if kind=='chiusure':
+                detail_fields=('cash','card','tickets','uncollected','gross_sales','voided_sales','returns','fiscal_net','card_net')
+                if any('closing_'+key in form for key in detail_fields):
+                    existing=cur.execute(f"SELECT details_json FROM document_details WHERE kind='chiusure' AND doc_id={ph()}",(doc_id,)).fetchone()
+                    details=json.loads(existing['details_json']) if existing else {}
+                    before_details=dict(details)
+                    for key in detail_fields:
+                        if 'closing_'+key in form:details[key]=number(form.get('closing_'+key),optional=True)
+                    details['amount']=amount
+                    cur.execute(f"INSERT INTO document_details(kind,doc_id,details_json) VALUES('chiusure',{ph()},{ph()}) ON CONFLICT(kind,doc_id) DO UPDATE SET details_json=excluded.details_json",(doc_id,json.dumps(details,ensure_ascii=False)))
+                    cur.execute(f'INSERT INTO digital_document_versions(kind,doc_id,store,changed_by,changed_at,before_json,after_json) VALUES({",".join([ph()]*7)})',
+                        (kind,doc_id,src['store'],user['username'],timestamp(),json.dumps({'details':before_details},ensure_ascii=False),json.dumps({'details':details},ensure_ascii=False)))
             table,datecol,_ = KINDS[kind]
             if state=='verificato':
                 if kind=='fatture':

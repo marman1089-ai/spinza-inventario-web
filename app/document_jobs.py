@@ -140,6 +140,9 @@ def run_document(kind,doc_id,username='system'):
         with connect() as conn:
             catalog=[dict(r) for r in conn.cursor().execute(f'SELECT id,name,unit,area,location FROM products WHERE store={p()} ORDER BY id',(src['store'],)).fetchall()]
     result=extract_document(data,label,inventory=catalog,new_upload=True)
+    if kind=='chiusure':
+        from .closure_totals import normalize
+        result=normalize(result)
     if not str(result.get('text') or '').strip():
         raise ValueError('Nessun testo leggibile nella foto: originale conservato, lettura da riprovare.')
     warnings=list(result.get('warnings') or [])

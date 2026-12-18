@@ -41,6 +41,12 @@ SCHEMA['properties'].update({
     'uncollected': {'type': ['number', 'null']},
     'cash_tendered': {'type': ['number', 'null']},
     'change': {'type': ['number', 'null']},
+    'gross_sales': {'type': ['number', 'null']},
+    'voided_sales': {'type': ['number', 'null']},
+    'returns': {'type': ['number', 'null']},
+    'fiscal_net': {'type': ['number', 'null']},
+    'card_net': {'type': ['number', 'null']},
+    'totals_basis': {'type':'string','enum':['net','gross','unknown']},
 })
 SCHEMA['required'] = list(SCHEMA['properties'])
 
@@ -87,7 +93,7 @@ def extract_document(data, kind, inventory=None, *, new_upload=False):
     closing='chius' in kind.casefold()
     expense='spes' in kind.casefold()
     common={'date','supplier','amount','currency','warnings'}
-    fields=(common|{'printed_date','printed_time','cash','card','tickets','uncollected','taxable_amount','vat_amount'} if closing else
+    fields=(common|{'printed_date','printed_time','cash','card','tickets','uncollected','taxable_amount','vat_amount','gross_sales','voided_sales','returns','fiscal_net','card_net','totals_basis'} if closing else
             common|{'lines','taxable_amount','vat_amount','cash','card','cash_tendered','change'} if expense else
             common|{'lines','invoice_number','due_date','received_date','taxable_amount','vat_amount','deposit_amount'})
     schema['properties']={key:value for key,value in schema['properties'].items() if key in fields}
@@ -102,6 +108,15 @@ def extract_document(data, kind, inventory=None, *, new_upload=False):
     )
     if closing:
         prompt+='Estrai data/ora stampate e incasso del giorno. Non usare gran totale cumulativo e non sommare copie dello stesso rapporto. POS e carte sono una sola voce card; ticket e non riscosso separati, null se assenti. Non produrre righe prodotto. '
+        prompt+=(
+            'Leggi TUTTE le pagine e distingui vendite lorde, annulli e resi DEL GIORNO dai gran totali storici. '
+            'gross_sales è il totale giornaliero prima di annulli/resi, IVA inclusa; voided_sales e returns sono gli importi giornalieri di annulli e resi, non il numero di operazioni né l’imponibile annullato. '
+            'fiscal_net è il CORRISPETTIVO / totale fiscale effettivo dopo annulli e resi, IVA inclusa: se stampato usalo per amount. '
+            'totals_basis: net se amount è già netto, gross solo se il documento prova che il lordo deve ancora essere ridotto, unknown se dubbio. Non sottrarre mai due volte annulli/resi e non sottrarre sconti già applicati. '
+            'card_net è il totale della CHIUSURA POS definitiva pertinente alla giornata (anche datata il giorno prima della stampa fiscale mattutina); preferiscilo a PAGATO ELETTRONICO della cassa se diverso. '
+            'Non sommare totali locali di sessione, subtotali di circuito, copie e TOTALE HOST allo stesso TOTALE POS. Non attribuire tutti gli annulli al POS o al contante senza prova del canale. '
+            'cash, card, tickets e uncollected devono riflettere i valori finali documentati; null se non determinabili. Se i pagamenti non tornano al netto, segnala la discrepanza senza inventare ripartizioni. '
+        )
     else:
         prompt+='Conserva tutte le righe merce con descrizione, quantità, unità e importo netto; non inserire IVA, totali e pagamenti come prodotti. '
         if expense:
@@ -146,6 +161,9 @@ def extract_document(data, kind, inventory=None, *, new_upload=False):
         parsed.setdefault('lines',[])
         if not isinstance(parsed['lines'],list):
             raise ValueError()
+        if closing:
+            from .closure_totals import normalize
+            parsed=normalize(parsed)
         parsed['description']=''
         # Compatibility for existing storage, generated locally without API output tokens.
         parsed['text']=' · '.join(str(parsed[key]) for key in ('supplier','date','amount') if parsed.get(key) is not None)
