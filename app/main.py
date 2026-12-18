@@ -10276,3 +10276,6 @@ install_closure_locations(app, globals())
 
 from .recycle_bin import install as install_recycle_bin
 install_recycle_bin(app, globals())
+
+from .closure_csv import install as install_closure_csv
+install_closure_csv(app, globals())
