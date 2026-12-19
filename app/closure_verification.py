@@ -1,11 +1,13 @@
 """Admin-only, read-only verification of daily reports against digital till closures."""
 import json
+import calendar
 import unicodedata
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from urllib.parse import urlencode
 from fastapi import HTTPException, Request
+from fastapi.responses import Response
 from .db import connect
 from .cash_treasury import ORDER, LABELS as STORE_LABELS, p
 
@@ -102,20 +104,62 @@ def daily_comparisons(reports, documents, first, last, stores):
     return sections
 
 
+def balance(rows):
+    """Use exactly the same complete POS+cash days on both sides of the balance."""
+    complete=[]
+    for row in rows:
+        pair={m['key']:m for m in row['metrics'] if m['key'] in ('cash','card')}
+        row['balanced']=bool(row['reports']) and len(row['documents'])==1 and all(
+            pair[k]['reported'] is not None and pair[k]['actual'] is not None for k in ('cash','card'))
+        row['net_difference']=sum(pair[k]['actual']-pair[k]['reported'] for k in pair) if row['balanced'] else None
+        if row['balanced']:complete.append(row)
+    result={'complete':len(complete),'excluded':len(rows)-len(complete),'closed':sum(r['closed'] for r in rows)}
+    for key in ('card','cash'):
+        metrics=[next(m for m in row['metrics'] if m['key']==key) for row in complete]
+        actual=sum(m['actual'] for m in metrics);reported=sum(m['reported'] for m in metrics)
+        result[key]={'actual':actual,'reported':reported,'difference':actual-reported}
+    result['net']={field:sum(result[k][field] for k in ('cash','card')) for field in ('actual','reported','difference')}
+    result['scale']=max(1,*(abs(result[k]['difference']) for k in ('cash','card','net')))
+    return result
+
+
+def period(today,start='',end='',mode='days',first_month='',last_month=''):
+    try:
+        if mode=='months':
+            first=date.fromisoformat(first_month+'-01')
+            month=date.fromisoformat(last_month+'-01')
+            last=month.replace(day=calendar.monthrange(month.year,month.month)[1])
+        elif mode=='days':
+            first=date.fromisoformat(start) if start else today.replace(day=1)
+            last=date.fromisoformat(end) if end else today
+        else:raise ValueError()
+        if first>last or first.year<2 or last.year>9998 or (last-first).days>3660:raise ValueError()
+        return first,last
+    except ValueError:raise HTTPException(422,'Seleziona un intervallo valido di giorni o mesi (massimo 10 anni).')
+
+
+def presentation(sections):
+    rows=[row for section in sections for row in section['rows']]
+    summary=balance(rows)
+    months=[]
+    for month in sorted({r['day'][:7] for r in rows},reverse=True):
+        monthly=[r for r in rows if r['day'].startswith(month)]
+        months.append(dict(month=month,label=month[5:7]+'/'+month[:4],balance=balance(monthly)))
+    for section in sections:section['balance']=balance(section['rows'])
+    return summary,months
+
+
 def install(app, api):
     @app.get(ROOT)
-    def index(request:Request,store:str='ALL',start:str='',end:str='',status:str='tutti'):
+    @app.get(ROOT+'/esporta.pdf')
+    def index(request:Request,store:str='ALL',start:str='',end:str='',status:str='tutti',mode:str='days',first_month:str='',last_month:str=''):
         user=api['require_login'](request)
         if not user or not api['is_admin'](request):raise HTTPException(403,'Sezione riservata agli admin.')
         stores={key:STORE_LABELS[key] for key in ORDER if key in api['STORES']}
         if store!='ALL' and store not in stores:raise HTTPException(422,'Negozio non valido.')
         if status not in ('tutti','differenze','incompleti','coincidenti','chiusi','senza-dati'):raise HTTPException(422,'Filtro non valido.')
         today=api['_rome_today']()
-        try:
-            first=date.fromisoformat(start) if start else today.replace(day=1)
-            last=date.fromisoformat(end) if end else today
-            if first>last or first.year<2 or last.year>9998 or (last-first).days>366:raise ValueError()
-        except ValueError:raise HTTPException(422,'Seleziona un periodo valido fino a 367 giorni.')
+        first,last=period(today,start,end,mode,first_month,last_month)
         if store!='ALL':stores={store:stores[store]}
         marks=','.join(p() for _ in stores);keys=tuple(stores)
         with connect() as conn:
@@ -132,5 +176,13 @@ def install(app, api):
         chosen={'differenze':'Differenze','incompleti':'Da completare','coincidenti':'Coincide','chiusi':'Chiuso','senza-dati':'Nessun dato'}.get(status)
         for section in sections:
             if chosen:section['rows']=[row for row in section['rows'] if row['status']==chosen]
+        summary,months=presentation(sections)
+        if request.url.path.endswith('/esporta.pdf'):
+            from .closure_verification_pdf import make_pdf
+            data=make_pdf(sections,summary,months,first,last,status)
+            return Response(data,media_type='application/pdf',headers={
+                'Content-Disposition':f'attachment; filename="verifica-chiusure-{first}-{last}.pdf"',
+                'Cache-Control':'private, no-store'})
         return api['render']('closure_verification.html',request=request,user=user,brand=api['_effective_store'](request,user),
-                             sections=sections,counts=counts,start=first.isoformat(),end=last.isoformat(),status=status,store=store,root=ROOT)
+                             sections=sections,counts=counts,start=first.isoformat(),end=last.isoformat(),status=status,store=store,root=ROOT,
+                             summary=summary,months=months,mode=mode,first_month=first.isoformat()[:7],last_month=last.isoformat()[:7])

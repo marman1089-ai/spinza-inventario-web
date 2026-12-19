@@ -111,3 +111,54 @@ class ClosedDayPageTests(unittest.TestCase):
         self.assertIn('Negozio chiuso',card.text)
         self.sql('UPDATE digital_documents SET amount=NULL WHERE doc_id=?',(cid,))
         self.assertNotIn('Negozio chiuso',self.client.get('/schede/chiusure/'+str(cid)).text)
+
+class BalanceTests(unittest.TestCase):
+    compare=VerificationMathTests.compare
+    def test_pdf_direction_complete_pair_only_and_month_boundary(self):
+        from app.closure_verification import presentation
+        sections=self.compare(
+            [report(day='2026-10-31'),report(day='2026-11-01'),report(day='2026-11-02')],
+            [doc(day='2026-11-01',cash=110,card=70),doc(day='2026-11-02',cash=500,card=None),
+             doc(day='2026-11-03',cash=90,card=40,uncollected=None)],
+            first='2026-10-31',last='2026-11-02')
+        b,months=presentation(sections)
+        self.assertEqual((b['complete'],b['excluded']),(2,1))
+        self.assertEqual((b['cash']['difference'],b['card']['difference'],b['net']['difference']),(0,1000,1000))
+        self.assertEqual(b['net']['actual'],31000)
+        self.assertEqual([m['balance']['net']['difference'] for m in months],[-2000,3000])
+        self.assertFalse(sections[0]['rows'][1]['balanced'])
+        # Non riscosso is intentionally separate, without blocking a complete POS+cash pair.
+        self.assertTrue(sections[0]['rows'][0]['balanced'])
+    def test_month_ranges_and_invalid_inputs(self):
+        from app.closure_verification import period
+        from fastapi import HTTPException
+        self.assertEqual(period(date(2026,1,1),mode='months',first_month='2024-02',last_month='2024-03'),(date(2024,2,1),date(2024,3,31)))
+        for args in [dict(mode='months',first_month='2026-12',last_month='2026-11'),dict(start='bad'),dict(mode='unknown')]:
+            with self.assertRaises(HTTPException):period(date(2026,1,1),**args)
+
+class PdfExportTests(unittest.TestCase):
+    setUp=VerificationPageTests.setUp
+    login=fixture.ControlTests.login
+    sql=fixture.ControlTests.sql
+    def test_pdf_matches_filters_and_is_admin_only_without_ai_or_writes(self):
+        import io
+        from pypdf import PdfReader
+        sections=VerificationMathTests().compare([report()],[doc(cash=110,card=70)])
+        from app.closure_verification import presentation
+        from app.closure_verification_pdf import make_pdf
+        b,months=presentation(sections)
+        pdf=make_pdf(sections,b,months,date(2026,11,20),date(2026,11,20),'tutti')
+        text='\n'.join(p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages)
+        for expected in ['30,00','110,00','70,00','20/11 / 21/11','Cassa - report']:
+            self.assertIn(expected,text)
+        url='/gestionale/verifica-chiusure/esporta.pdf?mode=months&first_month=2026-10&last_month=2026-11&store=spinza&status=incompleti'
+        r=self.client.get(url)
+        self.assertEqual(r.status_code,200)
+        self.assertIn('application/pdf',r.headers['content-type'])
+        self.assertIn('2026-10-01-2026-11-30',r.headers['content-disposition'])
+        self.assertEqual(self.sql('SELECT COUNT(*) AS n FROM document_ai_jobs')[0]['n'],0)
+        self.assertEqual(self.sql('SELECT COUNT(*) AS n FROM cash_entries')[0]['n'],0)
+        self.login(2)
+        self.assertEqual(self.client.get(url).status_code,403)
+        self.client.cookies.clear()
+        self.assertEqual(self.client.get(url).status_code,403)
