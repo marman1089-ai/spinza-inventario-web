@@ -77,6 +77,9 @@ def collect(cur, include_documents=True):
             url='/contanti-nei-negozi/ricevute/'+str(r['id'])
             if target:target['provenance'].append(dict(description='Ricevuta: '+(r['description'] or r['filename']),url=url,key=''))
             else:rows.append(record(key,r['store'],r['receipt_date'],r['description'] or r['filename'],None,'Da classificare','Ricevute cash','document',url))
+    from .fatture_cloud import archive_rows as cloud_rows, attach_provenance
+    rows.extend(cloud_rows(cur))
+    attach_provenance(cur,rows)
     categories={r['source_key']:r['category'] for r in cur.execute('SELECT * FROM expense_archive_categories').fetchall()}
     bykey={r['key']:r for r in rows}
     hidden=set()
@@ -163,6 +166,7 @@ def install(app,api):
         user=admin(request);form=await request.form()
         if not secrets.compare_digest(str(form.get('csrf','')),csrf(request)):raise HTTPException(403,'Ricarica la pagina.')
         source,target=str(form.get('source','')),str(form.get('target',''))
+        if source.startswith('fic:'):raise HTTPException(422,'Collega questa fattura dalla scheda Fatture ricevute, per conservare correttamente tutti i pagamenti.')
         with connect() as conn:
             cur=conn.cursor();rows={r['key']:r for r in collect(cur)}
             if source==target or source not in rows or target not in rows or rows[target]['status']!='paid':raise HTTPException(422,'Scegli il pagamento corrispondente.')

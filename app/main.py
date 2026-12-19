@@ -5715,9 +5715,9 @@ def _store_switch_url(next_url: str, store: str) -> str:
         'anchor_date','flow_date','payment_method','category','cat','loc','only_low',
         'from_month','to_month','year','week','days','supplier','q_date','kind',
         'limit','q_user','q_day','q_area','q_group','q_product','asof','who','all_pending',
-        'origin','status','selected_only','page','tab','period','anchor','aware_day','distance','distance_unit','due_filter','command_filter','history','debtor'}
+        'company','document','mode','first_month','last_month','origin','status','selected_only','page','tab','period','anchor','aware_day','distance','distance_unit','due_filter','command_filter','history','debtor'}
     params=[(k,v) for k,v in parse_qsl(target.query,keep_blank_values=True) if k in filters]
-    store_pages={'/inventario','/inventario/conteggio','/inventario/report',
+    store_pages={'/admin/fatture-in-cloud','/inventario','/inventario/conteggio','/inventario/report',
         '/inventario/fatture-settimana','/inventario-controllo','/admin',
         '/admin/fasce-orarie','/gestionale/report-vendite',
         '/gestionale/panoramica-totale','/report-chiusura',
@@ -10279,3 +10279,6 @@ install_recycle_bin(app, globals())
 
 from .closure_csv import install as install_closure_csv
 install_closure_csv(app, globals())
+
+from .fatture_cloud import install as install_fatture_cloud
+install_fatture_cloud(app, globals())
