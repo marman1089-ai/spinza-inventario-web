@@ -164,3 +164,10 @@ class CloudTests(unittest.TestCase):
         self.assertIsNone(parse(b'<!DOCTYPE invoice [<!ENTITY x "unsafe">]><invoice/>'))
         self.assertFalse(allowed('https://localhost/file'));self.assertFalse(allowed('https://fattureincloud.it.attacker.example/file'))
         self.assertTrue(allowed('https://secure.fattureincloud.it/file'))
+    def test_manual_installment_payment_advances_due_without_changing_explicit_override(self):
+        data=remote(payments_list=[dict(amount=50,due_date='2026-11-30',status='not_paid'),dict(amount=50,due_date='2026-12-30',status='not_paid')])
+        k=self.insert(data=data);self.approve(k)
+        self.action(k,'paid',amount='50',paid_date='2026-11-29',method='Bonifico')
+        self.assertEqual(fic.effective(self.row(k))['due'],'2026-12-30')
+        self.action(k,'assign',store='reburger_maggio',due='2027-01-02')
+        self.assertEqual(fic.effective(self.row(k))['due'],'2027-01-02')

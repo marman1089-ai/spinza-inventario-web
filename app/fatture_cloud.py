@@ -242,6 +242,13 @@ def effective(row):
     state='paid' if total is not None and total>=0 and paid_amount==total and (paid or total==0 and known) else 'partial' if paid_amount and (known and sum_valid or row.get('declared_open')) else 'open' if known and sum_valid or row.get('declared_open') else 'unknown'
     if total is None or total<0 or row['currency']!='EUR' or paid_amount>(total or 0):state='unknown'
     due=row['local_due'] or row['due_date']
+    if not row['local_due'] and open_amount:
+        credit=max(0,paid_amount-remote_paid)
+        unpaid=sorted([r for r in payments if r['status']!='paid' and r['amount'] is not None and r['amount']>0],key=lambda r:r['due'] or '9999-12-31')
+        for installment in unpaid:
+            if credit>=installment['amount']:credit-=installment['amount'];continue
+            if installment['due']:due=installment['due']
+            break
     return dict(state=state,state_label=STATES[state],paid=paid,paid_cents=paid_amount,remaining=open_amount,
                 due=due,payload=payload,total=total,local_entries=local)
 
@@ -482,7 +489,8 @@ def install(app,site):
                 if action=='assign':
                     store=str(form.get('store',''));due=str(form.get('due',''))
                     if store not in site['STORES'] or due and not day(due):raise HTTPException(422,'Controlla negozio e scadenza.')
-                    row['store']=store;row['local_due']=day(due)
+                    row['store']=store
+                    if day(due)!=effective(row)['due']:row['local_due']=day(due)
                 elif action in ('approve','approve_open'):
                     if action=='approve_open':row['declared_open']=1
                     if row['store'] not in site['STORES'] or not row['doc_date'] or effective(row)['state']=='unknown':raise HTTPException(422,'Assegna il negozio e verifica gli importi/pagamenti prima di confermare. Puoi registrare il saldo se conosci il pagamento reale.')
