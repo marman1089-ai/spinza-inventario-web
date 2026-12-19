@@ -340,10 +340,12 @@ def install(app,site):
     def shutdown():_stop.set()
 
     @app.get(ROOT)
-    def index(request:Request,tab:str='all',company:int=0,store:str='ALL',start:str='',end:str='',q:str='',page:int=1,document:str='',message:str=''):
+    def index(request:Request,tab:str='all',company:int=0,store:str='',start:str='',end:str='',q:str='',page:int=1,document:str='',message:str=''):
         user=admin(request)
+        store=store or request.session.get('active_store') or 'ALL'
         if tab not in ('all','review','open','paid','overdue','week','duplicates','ignored'):raise HTTPException(422,'Filtro non valido.')
         if store not in ('ALL',*site['STORES']):raise HTTPException(422,'Negozio non valido.')
+        request.session['active_store']=store
         if (start and not day(start)) or (end and not day(end)) or start and end and start>end:raise HTTPException(422,'Periodo non valido.')
         with connect() as db:
             cur=db.cursor();connection=bool(cur.execute('SELECT id FROM fic_connection WHERE id=1').fetchone())
@@ -360,7 +362,7 @@ def install(app,site):
             row['broken_link']=bool(row['target_key']) and not any(e['key']==row['target_key'] for e in old) and not any(d['key']==row['target_key'] and d['review']=='confirmed' for d in docs)
             row['needs_review']=row['review']=='review' or row['state']=='unknown' or not row['store'] or row['broken_link']
             if company and row['company_id']!=company:continue
-            if store!='ALL' and row['store']!=store:continue
+            if store!='ALL' and row['store'] not in ('',store):continue
             if start and (not row['doc_date'] or row['doc_date']<start):continue
             if end and (not row['doc_date'] or row['doc_date']>end):continue
             if q.casefold() not in (' '.join([row['supplier'],row['number'],row['company'],row['payload']['description']])).casefold():continue
