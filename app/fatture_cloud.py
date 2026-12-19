@@ -70,7 +70,8 @@ def seal(value):return cipher().encrypt(dump(value).encode()).decode()
 def unseal(value):
     try:return json.loads(cipher().decrypt(value.encode()))
     except (InvalidToken,ValueError):raise HTTPException(503,'Ricollegare Fatture in Cloud: chiave di protezione cambiata.')
-def configured():return bool(os.getenv('FIC_CLIENT_ID') and os.getenv('FIC_CLIENT_SECRET') and os.getenv('SESSION_SECRET') not in (None,'','CHANGE_ME_PLS'))
+def readiness():return {key:bool(os.getenv(key,'').strip()) and (key!='SESSION_SECRET' or os.getenv(key)!='CHANGE_ME_PLS') for key in ('FIC_CLIENT_ID','FIC_CLIENT_SECRET','SESSION_SECRET')}
+def configured():return all(readiness().values())
 
 
 class CloudError(Exception):pass
@@ -382,7 +383,7 @@ def install(app,site):
         if selected:
             selected['company']=names.get(selected['company_id'],'Azienda');selected.update(effective(selected));selected['duplicates']=candidates(selected,old,docs)
         return site['render']('fatture_cloud.html',request=request,user=user,root=ROOT,connected=connection,configured=configured(),
-            companies=companies,rows=rows[(page-1)*25:page*25],count=count,page=page,tab=tab,company=company,store=store,
+            readiness=readiness(),companies=companies,rows=rows[(page-1)*25:page*25],count=count,page=page,tab=tab,company=company,store=store,
             start=start,end=end,q=q,summary=summary,selected=selected,syncing=any(c['enabled'] and (c['lease_until']>time.time() or not c['next_sync']) for c in companies),csrf=csrf(request),stores=site['STORES'],message=message,today=today().isoformat(),
             page_url=lambda **kw:ROOT+'?'+urlencode(dict(tab=tab,company=company,store=store,start=start,end=end,q=q)|kw),
             tabs=[('all','Tutte'),('review','Da verificare'),('open','Da pagare'),('paid','Pagate'),('overdue','Scadute'),('week','Entro 7 giorni'),('duplicates','Duplicati'),('ignored','Escluse')])
