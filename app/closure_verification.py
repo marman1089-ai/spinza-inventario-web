@@ -69,6 +69,9 @@ def daily_comparisons(reports, documents, first, last, stores):
             closed=len(docs)==1 and docs[0].get('digital_id') is not None and is_closed_closure(docs[0].get('digital_total'),details)
             reported_activity=any((reported.get(key) or 0)>0 for key in LABELS)
             metrics=[];issues=[]
+            from .closure_totals import payment_check
+            payment_issue=payment_check(details)
+            if payment_issue:issues.append(payment_issue)
             if closed and reported_activity:issues.append('Negozio chiuso nella cassa digitale, ma il report indica incassi: controllare')
             if len(docs)==1 and cents(docs[0].get('digital_total'))==0 and not closed:
                 issues.append('Totale digitale a zero ma canali con importi: controllare la scheda')
@@ -82,7 +85,7 @@ def daily_comparisons(reports, documents, first, last, stores):
             for key in LABELS:
                 actual=0 if closed else cents(details.get(key));value=reported.get(key)
                 required=True
-                difference=value-actual if value is not None and actual is not None else None
+                difference=value-actual if value is not None and actual is not None and not payment_issue else None
                 metric=dict(key=key,label=LABELS[key],reported=value,actual=actual,difference=difference,required=required)
                 metrics.append(metric)
                 if rs and value is None and not closed:issues.append(f'{LABELS[key]} non indicati nel report')
@@ -95,7 +98,7 @@ def daily_comparisons(reports, documents, first, last, stores):
             elif issues:status='Da completare'
             else:status='Coincide'
             rows.append(dict(day=ds,till_day=(day+timedelta(days=1)).isoformat(),store=store,reports=rs,documents=docs,
-                             metrics=metrics,issues=issues,status=status,closed=closed,missing=missing,excess=excess,
+                             metrics=metrics,issues=issues,status=status,closed=closed,payment_issue=payment_issue,missing=missing,excess=excess,
                              report_url='/report-chiusura?'+urlencode(dict(store=store,day=ds))))
             day-=timedelta(days=1)
         counts={s:sum(r['status']==s for r in rows) for s in ('Coincide','Chiuso','Differenze','Da completare','Nessun dato')}
@@ -109,7 +112,7 @@ def balance(rows):
     complete=[]
     for row in rows:
         pair={m['key']:m for m in row['metrics'] if m['key'] in ('cash','card')}
-        row['balanced']=bool(row['reports']) and len(row['documents'])==1 and all(
+        row['balanced']=not bool(row.get('payment_issue')) and bool(row['reports']) and len(row['documents'])==1 and all(
             pair[k]['reported'] is not None and pair[k]['actual'] is not None for k in ('cash','card'))
         row['net_difference']=sum(pair[k]['actual']-pair[k]['reported'] for k in pair) if row['balanced'] else None
         if row['balanced']:complete.append(row)

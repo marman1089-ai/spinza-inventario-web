@@ -431,14 +431,18 @@ def install(app, api):
                 (kind,doc_id,src['store'],user['username'],timestamp(),json.dumps(old,ensure_ascii=False,default=str),json.dumps(d,ensure_ascii=False)))
             persist(cur,kind,src,d,old['revision'],user['username'])
             if kind=='chiusure':
-                detail_fields=('cash','card','tickets','uncollected','gross_sales','voided_sales','returns','fiscal_net','card_net')
+                detail_fields=('cash','card','tickets','uncollected','gross_sales','voided_sales','returns','fiscal_net','card_net','card_fiscal')
                 if any('closing_'+key in form for key in detail_fields):
                     existing=cur.execute(f"SELECT details_json FROM document_details WHERE kind='chiusure' AND doc_id={ph()}",(doc_id,)).fetchone()
                     details=json.loads(existing['details_json']) if existing else {}
                     before_details=dict(details)
                     for key in detail_fields:
                         if 'closing_'+key in form:details[key]=number(form.get('closing_'+key),optional=True)
+                    if 'closing_card' in form:details['card_basis']='manual'
                     details['amount']=amount
+                    from .closure_totals import payment_check
+                    issue=payment_check(details)
+                    details['payments_comparable']=None if issue is None else not bool(issue)
                     cur.execute(f"INSERT INTO document_details(kind,doc_id,details_json) VALUES('chiusure',{ph()},{ph()}) ON CONFLICT(kind,doc_id) DO UPDATE SET details_json=excluded.details_json",(doc_id,json.dumps(details,ensure_ascii=False)))
                     cur.execute(f'INSERT INTO digital_document_versions(kind,doc_id,store,changed_by,changed_at,before_json,after_json) VALUES({",".join([ph()]*7)})',
                         (kind,doc_id,src['store'],user['username'],timestamp(),json.dumps({'details':before_details},ensure_ascii=False),json.dumps({'details':details},ensure_ascii=False)))

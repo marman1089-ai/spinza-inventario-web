@@ -49,3 +49,46 @@ class ClosureTotalsTests(fixture.unittest.TestCase):
         self.assertEqual(result['amount'],85)
         result=normalize(dict(amount=5,fiscal_net=-5,card_net=-5))
         self.assertEqual(result['amount'],-5);self.assertEqual(result['card'],-5)
+
+    def test_camaldoli_19_fiscal_electronic_not_overwritten_by_smaller_terminal_total(self):
+        data=dict(amount=1415.20,fiscal_net=1415.20,gross_sales=1415.20,voided_sales=0,returns=0,
+            cash=67,card=807.50,card_fiscal=807.50,card_net=631.50,tickets=540.70,uncollected=None)
+        result=normalize(data)
+        self.assertEqual(result['card'],807.50)
+        self.assertEqual(result['card_net'],631.50)
+        self.assertTrue(result['payments_comparable'])
+        self.assertIn('conservati separatamente',' '.join(result['warnings']))
+        self.assertEqual(normalize(result),result)
+
+    def test_san_felice_20_matches_printed_payments_without_ai_corrections(self):
+        result=normalize(dict(amount=1566.40,fiscal_net=1566.40,gross_sales=1566.40,voided_sales=0,
+            cash=47.75,card=750.80,card_fiscal=750.80,card_net=None,tickets=None,uncollected=767.85))
+        self.assertTrue(result['payments_comparable'])
+        self.assertEqual((result['cash'],result['card']),(47.75,750.80))
+
+    def test_unallocated_voids_do_not_produce_false_net_payment_comparisons(self):
+        from app.closure_verification import daily_comparisons,presentation
+        from test_closure_verification import report,doc
+        from datetime import date
+        for details in [dict(amount=1543.55,fiscal_net=1543.55,gross_sales=1593.20,voided_sales=49.65,cash=51.50,card=824.10,uncollected=717.60),
+                        dict(amount=1961,fiscal_net=1961,gross_sales=2112,voided_sales=151,cash=361.50,card=1345.50,tickets=405)]:
+            result=normalize(details)
+            self.assertFalse(result['payments_comparable'])
+            d=doc();d['details_json']=json.dumps(result)
+            sections=daily_comparisons([report()],[d],date(2026,11,20),date(2026,11,20),{'spinza':'Spinza'})
+            self.assertEqual(sections[0]['rows'][0]['status'],'Da completare')
+            self.assertTrue(all(m['difference'] is None for m in sections[0]['rows'][0]['metrics']))
+            summary,months=presentation(sections);self.assertEqual(summary['complete'],0)
+
+    def test_ai_retry_keeps_manually_verified_channels_and_date(self):
+        did=self.doc('chiusure')
+        self.sql("INSERT INTO document_submissions(kind,doc_id,username,state,updated_at) VALUES('chiusure',?,'testadmin','automatic',?)",(did,jobs.stamp()))
+        with patch.object(jobs,'extract_document',return_value=self.result()):jobs.run_document('chiusure',did)
+        revision=self.sql("SELECT revision FROM digital_documents WHERE kind='chiusure' AND doc_id=?",(did,))[0]['revision']
+        self.client.post(f'/documenti/chiusure/{did}/salva',data={'revision':revision,'doc_date':'2026-12-15','supplier':'Reburger Camaldoli','amount':'2030.91','currency':'EUR','confirm':'1','closing_cash':'99','closing_card':'777'})
+        # Simulate an explicitly requeued new-upload job, without relaxing the historical gate.
+        self.sql("UPDATE document_submissions SET state='automatic',updated_at=? WHERE kind='chiusure' AND doc_id=?",(jobs.stamp(),did))
+        with patch.object(jobs,'extract_document',return_value=self.result()):jobs.run_document('chiusure',did)
+        details=json.loads(self.sql("SELECT details_json FROM document_details WHERE kind='chiusure' AND doc_id=?",(did,))[0]['details_json'])
+        self.assertEqual((details['cash'],details['card']),(99,777))
+        self.assertEqual(self.sql('SELECT closure_date FROM closures WHERE id=?',(did,))[0]['closure_date'],'2026-12-15')

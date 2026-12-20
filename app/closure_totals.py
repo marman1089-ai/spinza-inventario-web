@@ -24,7 +24,42 @@ def normalize(result):
             warnings=list(result.get('warnings') or [])
             warnings.append('Annulli o resi superiori alle vendite: verificare il totale.')
             result['warnings']=warnings;result['amount']=None
-    card_net=cents(result.get('card_net'),signed=True)
-    if card_net is not None:result['card']=card_net/100
+    fiscal_card=cents(result.get('card_fiscal'),signed=True)
+    if fiscal_card is not None and result.get('card_basis')!='manual':result['card']=fiscal_card/100
+    card=cents(result.get('card'),signed=True);card_net=cents(result.get('card_net'),signed=True)
+    if card_net is not None and result.get('card_basis')!='manual':
+        cash=cents(result.get('cash'),signed=True)
+        other=sum(cents(result.get(k),signed=True) or 0 for k in ('tickets','uncollected'))
+        net=cents(result.get('fiscal_net'),signed=True)
+        # POS is a separate source. Use it as the net card value only when it
+        # reconciles the complete fiscal net, not merely because it says CHIUSURA.
+        if card is None or card==card_net or (net is not None and cash is not None and cash+other+card_net==net):
+            result['card']=card_net/100;result['card_basis']='pos_reconciled' if net is not None and cash is not None and cash+other+card_net==net else 'pos_only'
+        else:
+            result['card_basis']='fiscal'
+            warnings=list(result.get('warnings') or [])
+            note='Totale terminale POS diverso dalla cassa: conservati separatamente, senza spostare importi sui contanti.'
+            if note not in warnings:warnings.append(note)
+            result['warnings']=warnings
+    issue=payment_check(result)
+    result['payments_comparable']=None if issue is None else not bool(issue)
+    if issue:
+        warnings=list(result.get('warnings') or [])
+        if issue not in warnings:warnings.append(issue)
+        result['warnings']=warnings
     # No subtraction from Cash/POS/Ticket without evidence of the affected payment method.
     return result
+
+
+def payment_check(result):
+    """Reconcile only an explicit fiscal net; missing channels are not invented."""
+    net=cents(result.get('fiscal_net'),signed=True)
+    cash=cents(result.get('cash'),signed=True);card=cents(result.get('card'),signed=True)
+    if net is None or cash is None or card is None:return None
+    payments=cash+card+sum(cents(result.get(k),signed=True) or 0 for k in ('tickets','uncollected'))
+    if payments==net:return ''
+    gross=cents(result.get('gross_sales'),signed=True)
+    adjustments=(cents(result.get('voided_sales'),signed=True) or 0)+(cents(result.get('returns'),signed=True) or 0)
+    if gross is not None and payments==gross and adjustments and gross!=net:
+        return 'Pagamenti stampati lordi: annulli/resi non attribuiti ai singoli canali. Confronto sospeso fino alla verifica.'
+    return 'Pagamenti e corrispettivo netto non coincidono: verificare i canali prima del confronto.'

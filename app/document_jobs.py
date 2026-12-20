@@ -172,12 +172,16 @@ def run_document(kind,doc_id,username='system'):
                    raw_text=result.get('text') or '',lines=lines,warnings='\n'.join(warnings))
     with connect() as conn:
         begin(conn);cur=conn.cursor()
-        details={**prior_details,**{k:v for k,v in result.items() if k not in ('text','lines','description','warnings')}}
+        current=cur.execute(f'SELECT * FROM digital_documents WHERE kind={p()} AND doc_id={p()}'+(' FOR UPDATE' if using_postgres() else ''),(kind,doc_id)).fetchone()
+        # Keep corrections and verified documents, including their payment details.
+        preserve=bool(current and (current['revision']!=old_revision or current['state']=='verificato' or current.get('updated_by')!='AI'))
+        latest=cur.execute(f'SELECT details_json FROM document_details WHERE kind={p()} AND doc_id={p()}',(kind,doc_id)).fetchone()
+        saved_details=json.loads(latest['details_json']) if latest else {}
+        incoming_details={k:v for k,v in result.items() if k not in ('text','lines','description','warnings')}
+        details={**incoming_details,**saved_details} if preserve else {**saved_details,**incoming_details}
         cur.execute(f'INSERT INTO document_details(kind,doc_id,details_json) VALUES({p()},{p()},{p()}) ON CONFLICT(kind,doc_id) DO UPDATE SET details_json=excluded.details_json',
                     (kind,doc_id,json.dumps(details,ensure_ascii=False)))
-        current=cur.execute(f'SELECT * FROM digital_documents WHERE kind={p()} AND doc_id={p()}'+(' FOR UPDATE' if using_postgres() else ''),(kind,doc_id)).fetchone()
-        # Keep corrections and verified documents. AI extraction is retained separately for admin comparison.
-        preserve=bool(current and (current['revision']!=old_revision or current['state']=='verificato' or current.get('updated_by')!='AI'))
+        if kind=='chiusure':extracted['payment_details']=incoming_details
         if not preserve:
             if applied and old:
                 lines=json.loads(old['lines_json'])
@@ -194,9 +198,9 @@ def run_document(kind,doc_id,username='system'):
         cur.execute(f"UPDATE document_submissions SET state='confirmed',updated_at={p()} WHERE kind={p()} AND doc_id={p()} AND state IN ('pending','automatic')",(stamp(),kind,doc_id))
         cur.execute(f'UPDATE admin_document_reviews SET reviewed_at={p()},reviewed_by={p()} WHERE kind={p()} AND doc_id={p()}',(stamp(),'AI',kind,doc_id))
         if kind=='fatture':
-            cur.execute(f'UPDATE {table} SET {datecol}={p()},supplier={p()} WHERE id={p()}',(dt,supplier,doc_id))
+            cur.execute(f'UPDATE {table} SET {datecol}={p()},supplier={p()} WHERE id={p()}',((current.get('doc_date') or dt) if preserve else dt,(current.get('supplier') or supplier) if preserve else supplier,doc_id))
         else:
-            cur.execute(f'UPDATE {table} SET {datecol}={p()} WHERE id={p()}',(dt,doc_id))
+            cur.execute(f'UPDATE {table} SET {datecol}={p()} WHERE id={p()}',((current.get('doc_date') or dt) if preserve else dt,doc_id))
         cur.execute(f'''UPDATE document_ai_jobs SET state='done',error='',extracted_json={p()},updated_at={p()}
             WHERE kind={p()} AND doc_id={p()}''',(json.dumps(extracted,ensure_ascii=False),stamp(),kind,doc_id))
         cur.execute(f'INSERT INTO logs(store,username,action,category,name,delta) VALUES({",".join([p()]*6)})',

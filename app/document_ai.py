@@ -46,6 +46,7 @@ SCHEMA['properties'].update({
     'returns': {'type': ['number', 'null']},
     'fiscal_net': {'type': ['number', 'null']},
     'card_net': {'type': ['number', 'null']},
+    'card_fiscal': {'type': ['number', 'null']},
     'totals_basis': {'type':'string','enum':['net','gross','unknown']},
 })
 SCHEMA['required'] = list(SCHEMA['properties'])
@@ -93,7 +94,7 @@ def extract_document(data, kind, inventory=None, *, new_upload=False):
     closing='chius' in kind.casefold()
     expense='spes' in kind.casefold()
     common={'date','supplier','amount','currency','warnings'}
-    fields=(common|{'printed_date','printed_time','cash','card','tickets','uncollected','taxable_amount','vat_amount','gross_sales','voided_sales','returns','fiscal_net','card_net','totals_basis'} if closing else
+    fields=(common|{'printed_date','printed_time','cash','card','tickets','uncollected','taxable_amount','vat_amount','gross_sales','voided_sales','returns','fiscal_net','card_net','card_fiscal','totals_basis'} if closing else
             common|{'lines','taxable_amount','vat_amount','cash','card','cash_tendered','change'} if expense else
             common|{'lines','invoice_number','due_date','received_date','taxable_amount','vat_amount','deposit_amount'})
     schema['properties']={key:value for key,value in schema['properties'].items() if key in fields}
@@ -113,9 +114,11 @@ def extract_document(data, kind, inventory=None, *, new_upload=False):
             'gross_sales è il totale giornaliero prima di annulli/resi, IVA inclusa; voided_sales e returns sono gli importi giornalieri di annulli e resi, non il numero di operazioni né l’imponibile annullato. '
             'fiscal_net è il CORRISPETTIVO / totale fiscale effettivo dopo annulli e resi, IVA inclusa: se stampato usalo per amount. '
             'totals_basis: net se amount è già netto, gross solo se il documento prova che il lordo deve ancora essere ridotto, unknown se dubbio. Non sottrarre mai due volte annulli/resi e non sottrarre sconti già applicati. '
-            'card_net è il totale della CHIUSURA POS definitiva pertinente alla giornata (anche datata il giorno prima della stampa fiscale mattutina); preferiscilo a PAGATO ELETTRONICO della cassa se diverso. '
+            'card_net è il totale della CHIUSURA POS definitiva pertinente alla giornata (anche datata il giorno prima della stampa fiscale mattutina); non sostituirlo automaticamente al PAGATO ELETTRONICO della cassa se diverso. '
             'Non sommare totali locali di sessione, subtotali di circuito, copie e TOTALE HOST allo stesso TOTALE POS. Non attribuire tutti gli annulli al POS o al contante senza prova del canale. '
-            'cash, card, tickets e uncollected devono riflettere i valori finali documentati; null se non determinabili. Se i pagamenti non tornano al netto, segnala la discrepanza senza inventare ripartizioni. '
+            'card_fiscal è esattamente PAGATO ELETTRONICO della chiusura fiscale; inizializza card con quel valore, mantenendo card_net separato. cash è PAGATO CONTANTI: non il numero delle operazioni, il resto, il fondo cassa o il contante atteso del report. '
+            'Se la foto contiene rapporto finanziario e chiusura giornaliera, confronta le cifre ripetute senza sommarle. Non dedurre numeri dai report dei dipendenti. '
+            'cash, card, tickets e uncollected devono riflettere i valori stampati documentati; null se non determinabili. Se i pagamenti non tornano al netto, segnala la discrepanza senza inventare ripartizioni. '
         )
     else:
         prompt+='Conserva tutte le righe merce con descrizione, quantità, unità e importo netto; non inserire IVA, totali e pagamenti come prodotti. '
