@@ -162,3 +162,37 @@ class PdfExportTests(unittest.TestCase):
         self.assertEqual(self.client.get(url).status_code,403)
         self.client.cookies.clear()
         self.assertEqual(self.client.get(url).status_code,403)
+
+
+class MultiStoreTests(unittest.TestCase):
+    setUp=VerificationPageTests.setUp
+    login=fixture.ControlTests.login
+    sql=fixture.ControlTests.sql
+
+    def test_two_stores_filter_data_totals_pdf_and_keep_legacy_links(self):
+        from bs4 import BeautifulSoup
+        from app.closure_verification_pdf import make_pdf
+        for index,store in enumerate(['spinza','reburger_camaldoli','reburger_maggio']):
+            lines=report(store=store)['lines_json']
+            self.sql('INSERT INTO closure_reports(store,closure_date,lines_json,total_cents,notes,created_by,created_at,submission_token) VALUES(?,?,?,?,?,?,?,?)',(store,'2026-11-20',lines,20000,'','testadmin','2026-11-20','multi-'+store))
+            cid=self.sql('INSERT INTO closures(store,closure_date,uploaded_by,filename,content_type,data) VALUES(?,?,?,?,?,?)',(store,'2026-11-21','testadmin','test.pdf','application/pdf',b'%PDF'))
+            self.sql('INSERT INTO digital_documents(kind,doc_id,store,doc_date,amount,updated_by,updated_at) VALUES(?,?,?,?,?,?,?)',('chiusure',cid,store,'2026-11-21',200,'testadmin','2026-11-21'))
+            self.sql('INSERT INTO document_details(kind,doc_id,details_json) VALUES(?,?,?)',('chiusure',cid,doc(cash=100+index)['details_json']))
+        query='?start=2026-11-20&end=2026-11-20&store=reburger_camaldoli&store=reburger_maggio&store_selection=1'
+        page=self.client.get('/gestionale/verifica-chiusure'+query)
+        self.assertEqual(page.status_code,200)
+        soup=BeautifulSoup(page.text,'html.parser')
+        self.assertEqual({i['value'] for i in soup.select('input[name=store][checked]')},{'reburger_camaldoli','reburger_maggio'})
+        self.assertIn('2 giornate / negozio con POS e contanti confrontabili',page.text)
+        self.assertIn('+3,00',page.text)
+        with patch('app.closure_verification_pdf.make_pdf',wraps=make_pdf) as export:
+            pdf=self.client.get('/gestionale/verifica-chiusure/esporta.pdf'+query)
+            self.assertEqual(pdf.status_code,200)
+            sections,summary=export.call_args.args[:2]
+            self.assertEqual({s['store'] for s in sections},{'reburger_camaldoli','reburger_maggio'})
+            self.assertEqual(summary['complete'],2)
+            self.assertEqual(summary['net']['difference'],300)
+        self.assertEqual(self.client.get('/gestionale/verifica-chiusure?store=spinza').status_code,200)
+        self.assertEqual(self.client.get('/gestionale/verifica-chiusure?store=ALL').status_code,200)
+        for query in ['?store_selection=1','?store=spinza&store=invalid','?store=ALL&store=invalid']:
+            self.assertEqual(self.client.get('/gestionale/verifica-chiusure'+query).status_code,422)

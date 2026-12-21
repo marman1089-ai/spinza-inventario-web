@@ -7,10 +7,10 @@
 {% endfor %}<div class="cv-axis-zero">0 €</div>
 {% endmacro %}
 {% block content %}
-<link rel="stylesheet" href="/static/css/closure-verification.css?v=2">
+<link rel="stylesheet" href="/static/css/closure-verification.css?v=3">
 <div class="cv-head"><div><h1>Verifica chiusure</h1><p class="muted">Cassa digitale e report · differenza = <strong>cassa − report</strong></p></div><a class="btn2" href="/gestionale/controllo-dati">Controllo contanti trovati</a></div>
 <form method="get" class="cv-filters" id="cv-filters" action="{{ root }}">
-<label>Negozio<select name="store"><option value="ALL" {% if store=='ALL' %}selected{% endif %}>Tutti e tre i negozi</option>{% for key,label in [('reburger_camaldoli','Via Camaldoli'),('reburger_maggio','Piazza San Felice'),('spinza','Spinza')] %}<option value="{{ key }}" {% if store==key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<fieldset class="cv-stores"><legend>Negozi da confrontare</legend><input type="hidden" name="store_selection" value="1"><div class="cv-store-options">{% for key,label in [('reburger_camaldoli','Via Camaldoli'),('reburger_maggio','Piazza San Felice'),('spinza','Spinza')] %}<label><input type="checkbox" name="store" value="{{ key }}" {% if key in selected_stores %}checked{% endif %}> {{ label }}</label>{% endfor %}</div><small>Seleziona uno, due o tutti i negozi.</small></fieldset>
 <label>Periodo<select name="mode" id="cv-mode"><option value="days" {% if mode=='days' %}selected{% endif %}>Intervallo di giorni</option><option value="months" {% if mode=='months' %}selected{% endif %}>Uno o più mesi</option></select></label>
 <label data-cv-mode="days">Dal · giorno del report<input type="date" name="start" value="{{ start }}" required></label><label data-cv-mode="days">Al<input type="date" name="end" value="{{ end }}" required></label>
 <label data-cv-mode="months">Dal mese<input type="month" name="first_month" value="{{ first_month }}" required></label><label data-cv-mode="months">Al mese<input type="month" name="last_month" value="{{ last_month }}" required></label>
@@ -31,5 +31,5 @@
 {% if row.status=='Nessun dato' %}<p class="muted">Non risultano né report né chiusura. Non indica automaticamente un giorno di chiusura del negozio.</p>{% else %}<div class="cv-scroll"><table class="cv-table"><thead><tr><th>Canale</th><th>Cassa digitale</th><th>Report</th><th>Cassa − report</th></tr></thead><tbody>{% for m in row.metrics %}<tr><td>{{ m.label }}</td><td>{{ money(m.actual) }}</td><td>{{ money(m.reported) }}</td><td class="cv-delta">{{ money(-m.difference,true) if m.difference is not none else '—' }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
 {% if row.issues %}<ul class="cv-issues">{% for issue in row.issues %}<li>{{ issue }}</li>{% endfor %}</ul>{% endif %}<div class="cv-links"><a href="{{ row.report_url }}">Apri / correggi report</a>{% for doc in row.documents %}{% if doc.digital_id is not none %}<a href="/schede/chiusure/{{ doc.id }}">Scheda digitale{% if row.documents|length>1 %} {{ loop.index }}{% endif %}</a>{% endif %}<a href="/chiusure/{{ doc.id }}">Originale{% if row.documents|length>1 %} {{ loop.index }}{% endif %}</a>{% endfor %}</div></div></details>{% endfor %}</div></section>{% endfor %}
 <p class="muted cv-note">Confronto dei dati già salvati: nessuna nuova lettura delle foto e nessun consumo di credito AI.</p>
-<script src="/static/js/closure-verification.js?v=2" defer></script>
+<script src="/static/js/closure-verification.js?v=3" defer></script>
 {% endblock %}

@@ -159,11 +159,16 @@ def install(app, api):
         user=api['require_login'](request)
         if not user or not api['is_admin'](request):raise HTTPException(403,'Sezione riservata agli admin.')
         stores={key:STORE_LABELS[key] for key in ORDER if key in api['STORES']}
-        if store!='ALL' and store not in stores:raise HTTPException(422,'Negozio non valido.')
+        selected=request.query_params.getlist('store')
+        if not selected and request.query_params.get('store_selection'):
+            raise HTTPException(422,'Seleziona almeno un negozio.')
+        if any(key!='ALL' and key not in stores for key in selected):
+            raise HTTPException(422,'Negozio non valido.')
+        selected_stores=[key for key in stores if not selected or 'ALL' in selected or key in selected]
         if status not in ('tutti','differenze','incompleti','coincidenti','chiusi','senza-dati'):raise HTTPException(422,'Filtro non valido.')
         today=api['_rome_today']()
         first,last=period(today,start,end,mode,first_month,last_month)
-        if store!='ALL':stores={store:stores[store]}
+        stores={key:stores[key] for key in selected_stores}
         marks=','.join(p() for _ in stores);keys=tuple(stores)
         with connect() as conn:
             cur=conn.cursor()
@@ -187,5 +192,5 @@ def install(app, api):
                 'Content-Disposition':f'attachment; filename="verifica-chiusure-{first}-{last}.pdf"',
                 'Cache-Control':'private, no-store'})
         return api['render']('closure_verification.html',request=request,user=user,brand=api['_effective_store'](request,user),
-                             sections=sections,counts=counts,start=first.isoformat(),end=last.isoformat(),status=status,store=store,root=ROOT,
+                             sections=sections,counts=counts,start=first.isoformat(),end=last.isoformat(),status=status,store=store,selected_stores=selected_stores,root=ROOT,
                              summary=summary,months=months,mode=mode,first_month=first.isoformat()[:7],last_month=last.isoformat()[:7])
