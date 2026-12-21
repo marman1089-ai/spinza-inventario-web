@@ -105,6 +105,9 @@ class CloudTests(unittest.TestCase):
             page=self.client.get(fic.ROOT,params={'store':store})
             self.assertEqual(page.status_code,200)
             self.assertEqual(len(BeautifulSoup(page.text,'html.parser').select('.fc-row')),count)
+        self.client.post('/set-active-store',data={'multi_store':'1','stores':['reburger_camaldoli','reburger_maggio'],'next_url':fic.ROOT})
+        page=self.client.get(fic.ROOT,params={'store':'ALL'})
+        self.assertEqual(len(BeautifulSoup(page.text,'html.parser').select('.fc-row')),1)
         self.assertEqual(len(self.sql('SELECT * FROM fic_documents')),1)
         self.assertEqual(self.row(key)['store'],'')
         with db.connect() as conn:

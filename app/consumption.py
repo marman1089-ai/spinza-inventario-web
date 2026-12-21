@@ -42,7 +42,9 @@ def install(app,api):
         with connect() as conn:
             cur=conn.cursor();schema(cur)
             sql='SELECT * FROM inventory_period_count_headers WHERE 1=1';params=[]
-            if store!='ALL':sql+=f' AND store={ph()}';params.append(store)
+            from .store_selection import where
+            condition,chosen=where(store,ph())
+            sql+=' AND '+condition;params.extend(chosen)
             if area:sql+=f' AND area={ph()}';params.append(area)
             if start:sql+=f' AND counted_at>={ph()}';params.append(start)
             if end:sql+=f' AND counted_at<={ph()}';params.append(end+' 23:59:59')

@@ -70,8 +70,9 @@ def install(app, api):
                 raise ValueError()
         except ValueError:
             raise HTTPException(422, 'Seleziona un periodo valido fino a 367 giorni.')
-        extra = '' if store == 'ALL' else f' AND r.store={p()}'
-        args = () if store == 'ALL' else (store,)
+        from .store_selection import where
+        condition,args=where(store,p(),'r.store')
+        extra=' AND '+condition
         with connect() as conn:
             cur = conn.cursor()
             ensure_schema(cur)

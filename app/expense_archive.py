@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 from fastapi import Request,HTTPException
 from fastapi.responses import RedirectResponse,JSONResponse
 from .db import connect,using_postgres
+from .store_selection import includes as selected_store_includes
 from .expense_program import schema,p,local_copy,legacy_connect,STORE_MAP,stamp
 from .cash_treasury import ensure_schema as cash_schema
 
@@ -131,6 +132,8 @@ def install(app,api):
             cur=conn.cursor();allrows=collect(cur)
             selected={r['source_key'] for r in cur.execute('SELECT source_key FROM expense_archive_selected').fetchall()}
             for row in allrows:row['selected']=row['key'] in selected
+        from .store_selection import rows as selected_rows
+        allrows=selected_rows(allrows,store)
         rows=[r for r in allrows if (store=='ALL' or r['store']==store) and (not category or r['category']==category) and (not origin or r['origin']==origin) and (not status or r['status']==status) and (not start or r['day']>=start) and (not end or r['day']<=end) and (not selected_only or r['selected']) and (not q or q.casefold() in (r['description']+' '+r['category']+' '+r['origin']).casefold())]
         page=max(1,page);count=len(rows)
         totals={s:sum(r['amount'] or 0 for r in rows if r['status']==s and not r['possible_duplicate']) for s in ('paid','open')}
@@ -205,4 +208,4 @@ def financial_expenses(cur, store='ALL'):
                  source_url='/gestionale/spese-pagamenti?tab=history' if r['origin']=='Programma spese' or any('Programma spese' in v['description'] for v in r['provenance']) else r['url'],
                  editable=r['key'].startswith('uscita:') and not any('Programma spese' in v['description'] for v in r['provenance']), source_key=r['key'])
             for r in rows if r['status']=='paid' and r['amount'] is not None
-            and not r['possible_duplicate'] and (store=='ALL' or r['store']==store)]
+            and not r['possible_duplicate'] and selected_store_includes(r['store'],store)]

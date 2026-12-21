@@ -1,5 +1,12 @@
 (() => {
   const key='store-switch-position';
+  const picker=document.querySelector('.brand-store-switch');
+  if(picker?.querySelector('[name=multi_store]')){
+    const inputs=[...picker.querySelectorAll('input[name=stores]')];
+    const validate=()=>inputs[0]?.setCustomValidity(inputs.some(x=>x.checked)?'':'Seleziona almeno un negozio.');
+    inputs.forEach(input=>input.addEventListener('change',validate));validate();
+    picker.addEventListener('submit',()=>{picker.querySelector('details').open=false;window.rememberStoreSwitch?.();picker.next_url.value=location.pathname+location.search+location.hash;});
+  }
   const scrollable='.ct-scroll,.expense-table,.control-table,[data-preserve-scroll]';
   window.rememberStoreSwitch=()=>{
     try{

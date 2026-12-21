@@ -191,7 +191,8 @@ def install(app, api):
                 reports=conn.cursor().execute(f"SELECT r.*,v.reviewed_at, v.report_id AS review_id FROM closure_reports r LEFT JOIN closure_report_reviews v ON v.report_id=r.id WHERE closure_date>={ph()} AND closure_date<={ph()} ORDER BY closure_date DESC,id DESC",(lo,hi)).fetchall()
             sections=[]
             for key,label in stores.items():
-                if key=='ALL': continue
+                from .store_selection import includes
+                if key=='ALL' or not includes(key,selected): continue
                 items=[dict(r) for r in reports if r['store']==key]
                 for item in items: item['lines']=json.loads(item['lines_json'])
                 sections.append(dict(key=key,label=label,rows=items,total=sum(r['total_cents'] for r in items)))

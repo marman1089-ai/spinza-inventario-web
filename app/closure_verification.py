@@ -160,6 +160,9 @@ def install(app, api):
         if not user or not api['is_admin'](request):raise HTTPException(403,'Sezione riservata agli admin.')
         stores={key:STORE_LABELS[key] for key in ORDER if key in api['STORES']}
         selected=request.query_params.getlist('store')
+        from .store_selection import selected as global_selection
+        global_stores=global_selection(request)
+        if global_stores and (not selected or selected==['ALL']):selected=list(global_stores)
         if not selected and request.query_params.get('store_selection'):
             raise HTTPException(422,'Seleziona almeno un negozio.')
         if any(key!='ALL' and key not in stores for key in selected):

@@ -370,6 +370,9 @@ def install(app,site):
             row['broken_link']=bool(row['target_key']) and not any(e['key']==row['target_key'] for e in old) and not any(d['key']==row['target_key'] and d['review']=='confirmed' for d in docs)
             row['needs_review']=row['review']=='review' or row['state']=='unknown' or not row['store'] or row['broken_link']
             if company and row['company_id']!=company:continue
+            from .store_selection import selected as display_stores
+            chosen_stores=display_stores(request)
+            if chosen_stores and not (row['store'] in chosen_stores if row['store'] else not row['company_stores'] or any(key in chosen_stores for key in row['company_stores'])):continue
             if store!='ALL':
                 if row['store'] and row['store']!=store:continue
                 if not row['store'] and row['company_stores'] and store not in row['company_stores']:continue

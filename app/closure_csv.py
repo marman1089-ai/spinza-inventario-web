@@ -30,7 +30,9 @@ def install(app,api):
         if scope!='ALL' and scope!=store:raise HTTPException(403,'Seleziona prima il negozio dal menu del sito.')
         first,last=period(mode,start,end,first_month,last_month);ph='%s' if using_postgres() else '?'
         where=f'r.closure_date>={ph} AND r.closure_date<={ph}';args=[first,last]
-        if store!='ALL':where+=f' AND r.store={ph}';args.append(store)
+        from .store_selection import where as store_where
+        condition,keys=store_where(store,ph,'r.store')
+        where+=' AND '+condition;args.extend(keys)
         with connect() as conn:
             rows=conn.cursor().execute(f'''SELECT r.*,s.start_time,s.end_time,e.lines_json AS expenses_json,f.initial_cents,
                 v.report_id AS review_id,v.reviewed_at,c.counted_cents,c.notes AS cash_notes

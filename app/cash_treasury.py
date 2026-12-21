@@ -344,8 +344,13 @@ def install(app, api):
         return day
 
     def show(request, user, view, **context):
+        from .store_selection import selected
+        chosen=selected(request)
+        order=tuple(key for key in ORDER if not chosen or key in chosen)
+        if chosen and 'history' in context and isinstance(context['history'],list):
+            context['history']=[row for row in context['history'] if row.get('store') in chosen]
         return api['render']('cash_daily_counts.html', request=request, user=user, view=view,
-                             root=root, csrf=csrf(request), labels=LABELS, stores_order=ORDER,
+                             root=root, csrf=csrf(request), labels=LABELS, stores_order=order,
                              companies=COMPANIES, today=api['_rome_today']().isoformat(), **context)
 
     @app.on_event('startup')

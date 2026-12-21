@@ -53,6 +53,18 @@ def memory_data():
     db=sqlite3.connect(':memory:');db.row_factory=sqlite3.Row
     try:
         db.deserialize(bytes(row['data']))
+        from .store_selection import selected
+        chosen=selected()
+        if chosen:
+            ids=tuple(sid for sid,key in STORE_MAP.items() if key in chosen)
+            # This database is a disposable in-memory read copy, never persisted.
+            # Restrict rows before the existing budget and aggregation mechanisms.
+            for table, in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                if table.startswith('sqlite_'):continue
+                quoted='"'+table.replace('"','""')+'"'
+                columns=[c[1] for c in db.execute('PRAGMA table_info('+quoted+')')]
+                if 'store_id' in columns:db.execute('DELETE FROM '+quoted+' WHERE store_id NOT IN ('+','.join('?' for _ in ids)+')',ids)
+            db.execute('DELETE FROM stores WHERE id NOT IN ('+','.join('?' for _ in ids)+')',ids)
         yield db
     finally:db.close()
 
@@ -210,7 +222,15 @@ def install(app,api):
     def export_program(request:Request):
         user=admin(request);store=api['_effective_store'](request,user)
         sid=next((key for key,value in STORE_MAP.items() if value==store),None)
-        return program.execute('GET','/api/export.csv?'+('scope=global' if store=='ALL' else 'store_id='+str(sid)),{},user)
+        response=program.execute('GET','/api/export.csv?'+('scope=global' if store=='ALL' else 'store_id='+str(sid)),{},user)
+        from .store_selection import selected
+        if selected() and response.status_code==200:
+            with memory_data() as db:names={row['name'] for row in db.execute('SELECT name FROM stores')} if db else set()
+            records=list(csv.reader(io.StringIO(bytes(response.body).decode('utf-8-sig')),delimiter=';'))
+            out=io.StringIO();writer=csv.writer(out,delimiter=';');writer.writerow(records[0])
+            writer.writerows(row for row in records[1:] if len(row)>1 and row[1] in names)
+            return Response('\ufeff'+out.getvalue(),media_type='text/csv',headers={'Content-Disposition':response.headers.get('content-disposition','attachment; filename="spese.csv"'),'Cache-Control':'no-store'})
+        return response
 
     @app.get(ROOT+'/esporta')
     def export(request:Request,period:str='all',anchor:str=''):

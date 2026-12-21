@@ -50,8 +50,18 @@ def render(name: str, **ctx):
         selected = request.session.get('active_store') if ctx['user'].get('role') == 'admin' else ctx['user'].get('store')
         ctx.setdefault('active_store', selected or 'spinza')
         ctx['header_store'] = selected or 'spinza'
+        from .store_selection import selected as selected_stores
+        chosen=selected_stores(request)
+        ctx['header_stores']=chosen or (tuple(STORES) if selected=='ALL' else (selected or 'spinza',))
+        ctx['header_store_label']=' + '.join(STORES[k] for k in chosen) if chosen else STORES.get(selected,'Tutti i negozi')
         ctx['brand'] = selected or 'spinza'
     ctx.setdefault('stores', STORES)
+    from .store_selection import selected as selected_stores
+    if selected_stores(request) and name!='fatture_cloud.html':
+        for field in ('rows','recent_entries','recent_expenses'):
+            values=ctx.get(field)
+            if isinstance(values,list) and values and all(isinstance(row,dict) and 'store' in row for row in values):
+                ctx[field]=[row for row in values if row['store'] in selected_stores(request)]
     tpl = templates.get_template(name)
     return HTMLResponse(tpl.render(**ctx))
 
@@ -642,10 +652,8 @@ def _fetch_one_float(cur, sql: str, params: tuple):
 
 
 def _cash_scope_where(store: str):
-    ph = _ph()
-    if store == 'ALL':
-        return '1=1', ()
-    return f'store={ph}', (store,)
+    from .store_selection import where
+    return where(store,_ph())
 
 
 ARCHIVED_STORE_PREFIX = 'archived_'
@@ -2448,7 +2456,8 @@ def _build_cash_dashboard(cur, scope_store: str, period_type: str = 'week', anch
         key = (r['store'], r['flow_date'])
         by_expense[key] = by_expense.get(key, 0) + r['total']
 
-    stores = list(STORES.keys()) if scope_store == 'ALL' else [scope_store]
+    from .store_selection import selected as selected_stores
+    stores = list(selected_stores() or STORES.keys()) if scope_store == 'ALL' else [scope_store]
     if scope_store == 'ALL' and any(r['store']=='aziende' for r in expense_rows):stores.append('aziende')
     compare = []
     days_count = (end_d - start_d).days + 1
@@ -3660,46 +3669,15 @@ def gestionale_home(request: Request, period_type: str = 'month', anchor_date: s
 
     with connect() as conn:
         cur = conn.cursor()
-        if store == "ALL":
-            stats["fatture"] = _fetch_one_int(cur, "SELECT COUNT(*) FROM invoices_docs", ())
-            stats["chiusure"] = _fetch_one_int(cur, "SELECT COUNT(*) FROM closures", ())
-            stats["spese"] = _fetch_one_int(cur, "SELECT COUNT(*) FROM secondary_expenses", ())
-            stats["ordini_aperti"] = _fetch_one_int(cur, "SELECT COUNT(*) FROM orders WHERE status='in_corso'", ())
-            stats["coda_ordini"] = _fetch_one_int(cur, "SELECT COUNT(*) FROM order_queue", ())
-            sql = """
-                SELECT 'Fattura' AS tipo, supplier AS descrizione, doc_date AS data_doc, uploaded_by, ts
-                FROM invoices_docs
-                UNION ALL
-                SELECT 'Chiusura' AS tipo, '' AS descrizione, closure_date AS data_doc, uploaded_by, ts
-                FROM closures
-                UNION ALL
-                SELECT 'Spesa secondaria' AS tipo, '' AS descrizione, expense_date AS data_doc, uploaded_by, ts
-                FROM secondary_expenses
-                ORDER BY ts DESC
-                LIMIT 8
-            """
-            recent_docs = [dict(r) for r in cur.execute(sql).fetchall()]
-        else:
-            stats["fatture"] = _fetch_one_int(cur, f"SELECT COUNT(*) FROM invoices_docs WHERE store={ph}", (store,))
-            stats["chiusure"] = _fetch_one_int(cur, f"SELECT COUNT(*) FROM closures WHERE store={ph}", (store,))
-            stats["spese"] = _fetch_one_int(cur, f"SELECT COUNT(*) FROM secondary_expenses WHERE store={ph}", (store,))
-            stats["ordini_aperti"] = _fetch_one_int(cur, f"SELECT COUNT(*) FROM orders WHERE store={ph} AND status='in_corso'", (store,))
-            stats["coda_ordini"] = _fetch_one_int(cur, f"SELECT COUNT(*) FROM order_queue WHERE store={ph}", (store,))
-            sql = f"""
-                SELECT * FROM (
-                    SELECT 'Fattura' AS tipo, supplier AS descrizione, doc_date AS data_doc, uploaded_by, ts
-                    FROM invoices_docs WHERE store={ph}
-                    UNION ALL
-                    SELECT 'Chiusura' AS tipo, '' AS descrizione, closure_date AS data_doc, uploaded_by, ts
-                    FROM closures WHERE store={ph}
-                    UNION ALL
-                    SELECT 'Spesa secondaria' AS tipo, '' AS descrizione, expense_date AS data_doc, uploaded_by, ts
-                    FROM secondary_expenses WHERE store={ph}
-                ) t
-                ORDER BY ts DESC
-                LIMIT 8
-            """
-            recent_docs = [dict(r) for r in cur.execute(sql, (store, store, store)).fetchall()]
+        condition,args=_cash_scope_where(store)
+        for field,table,extra in [('fatture','invoices_docs',''),('chiusure','closures',''),('spese','secondary_expenses',''),('ordini_aperti','orders'," AND status='in_corso'"),('coda_ordini','order_queue','')]:
+            stats[field]=_fetch_one_int(cur,f'SELECT COUNT(*) FROM {table} WHERE {condition}'+extra,args)
+        sql=f"""SELECT * FROM (
+            SELECT 'Fattura' AS tipo,supplier AS descrizione,doc_date AS data_doc,uploaded_by,ts FROM invoices_docs WHERE {condition}
+            UNION ALL SELECT 'Chiusura','',closure_date,uploaded_by,ts FROM closures WHERE {condition}
+            UNION ALL SELECT 'Spesa secondaria','',expense_date,uploaded_by,ts FROM secondary_expenses WHERE {condition}
+            ) docs ORDER BY ts DESC LIMIT 8"""
+        recent_docs=[dict(r) for r in cur.execute(sql,args*3).fetchall()]
 
         from .expense_archive import financial_expenses
         all_expenses = financial_expenses(cur, store)
@@ -5728,12 +5706,20 @@ def _store_switch_url(next_url: str, store: str) -> str:
 
 
 @app.post("/set-active-store")
-def set_active_store(request: Request, store: str = Form(...), next_url: str = Form("/inventario")):
+async def set_active_store(request: Request, store: str = Form(""), next_url: str = Form("/inventario")):
     user = require_login(request)
     if not user:
         return RedirectResponse("/", status_code=HTTP_303_SEE_OTHER)
     store = (store or "").strip()
     if is_admin(request):
+        form=await request.form()
+        chosen=list(dict.fromkeys(str(key) for key in form.getlist("stores")))
+        if "multi_store" in form and not chosen:raise HTTPException(422,"Seleziona almeno un negozio.")
+        if any(key not in STORES for key in chosen):raise HTTPException(403,"Negozio non consentito.")
+        if chosen:
+            request.session["active_stores"]=chosen
+            store=chosen[0] if len(chosen)==1 else "ALL"
+        else:request.session.pop("active_stores",None)
         if store != "ALL" and store not in STORES:
             raise HTTPException(403,"Negozio non consentito.")
         request.session["active_store"] = store
@@ -6668,18 +6654,17 @@ def inventario(request: Request, q: str = "", cat: str = "ALL", loc: str = "ALL"
         # --- categorie ---
         cats_sql = "SELECT DISTINCT category FROM products WHERE area=" + ph
         cats_params = [area]
-        if active_store != "ALL":
-            cats_sql += f" AND store={ph}"
-            cats_params.append(active_store)
+        condition,chosen=_cash_scope_where(active_store)
+        cats_sql+=" AND "+condition
+        cats_params.extend(chosen)
         cats_sql += " ORDER BY category"
         cats = [r["category"] for r in cur.execute(cats_sql, tuple(cats_params)).fetchall()]
 
         # --- posizioni (per filtro) ---
         locations_sql = "SELECT DISTINCT location FROM products WHERE area=" + ph
         loc_params = [area]
-        if active_store != "ALL":
-            locations_sql += f" AND store={ph}"
-            loc_params.append(active_store)
+        locations_sql+=" AND "+condition
+        loc_params.extend(chosen)
         locations_sql += " AND location IS NOT NULL AND TRIM(location)<>'' ORDER BY location"
         try:
             locations = [r["location"] for r in cur.execute(locations_sql, tuple(loc_params)).fetchall()]
@@ -6692,9 +6677,8 @@ def inventario(request: Request, q: str = "", cat: str = "ALL", loc: str = "ALL"
         key_sql += f" AND area={ph}"
         key_params.append(area)
 
-        if active_store != "ALL":
-            key_sql += f" AND store={ph}"
-            key_params.append(active_store)
+        key_sql+=" AND "+condition
+        key_params.extend(chosen)
 
         if cat != "ALL":
             key_sql += f" AND category={ph}"
@@ -7633,6 +7617,10 @@ def closures_page(request: Request, q: str = ""):
         pending_ids = {r["doc_id"] for r in cur.execute(
             f"SELECT doc_id FROM admin_document_reviews WHERE kind={ph} AND reviewed_at IS NULL", ('chiusure',)
         ).fetchall()}
+        if store=='ALL':
+            condition,chosen=_cash_scope_where(store)
+            sql+=' AND '+condition
+            params.extend(chosen)
         sql += " ORDER BY store, closure_date DESC, id DESC" if store == "ALL" else " ORDER BY closure_date DESC, id DESC"
         rows = cur.execute(sql, tuple(params)).fetchall()
     from .closure_privacy import can_view_closure
@@ -7851,6 +7839,10 @@ def secondary_expenses_page(request: Request, q: str = ""):
         if not is_admin(request):
             sql += " AND ("+available_document('spese-secondarie')+f" OR uploaded_by={ph})"
             params.append(user['username'])
+        if store=='ALL':
+            condition,chosen=_cash_scope_where(store)
+            sql+=' AND '+condition
+            params.extend(chosen)
         sql += " ORDER BY store, expense_date DESC, id DESC" if store == "ALL" else " ORDER BY expense_date DESC, id DESC"
         rows = cur.execute(sql, tuple(params)).fetchall()
 
@@ -8863,6 +8855,10 @@ def invoices_page(request: Request, supplier: str = "", q_date: str = ""):
         pending_ids = {r["doc_id"] for r in cur.execute(
             f"SELECT doc_id FROM admin_document_reviews WHERE kind={ph} AND reviewed_at IS NULL", ('fatture',)
         ).fetchall()}
+        if store=='ALL':
+            condition,chosen=_cash_scope_where(store)
+            sql+=' AND '+condition
+            params.extend(chosen)
         sql += " ORDER BY store, doc_date DESC, id DESC" if store == "ALL" else " ORDER BY doc_date DESC, id DESC"
         rows = cur.execute(sql, tuple(params)).fetchall()
         supplier_rows = cur.execute("SELECT DISTINCT supplier FROM invoices_docs WHERE supplier IS NOT NULL AND TRIM(supplier) <> ''").fetchall()

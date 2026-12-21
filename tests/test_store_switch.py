@@ -48,7 +48,7 @@ class StoreSwitchTests(unittest.TestCase):
             self.assertEqual(switch(url,'spinza'),'/inventario')
 
     def test_endpoint_and_header(self):
-        endpoint=next(n for n in module.body if isinstance(n,ast.FunctionDef) and n.name=='set_active_store')
+        endpoint=next(n for n in module.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name=='set_active_store')
         self.assertIn('_store_switch_url',ast.unparse(endpoint))
         base=(ROOT/'app/templates/base.html').read_text(encoding='utf-8')
         Environment().parse(base)
