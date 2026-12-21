@@ -6,6 +6,13 @@
   <title>{{ title or 'Gestionale' }}</title>
   {# brand: 'spinza' | 'reburger_camaldoli' | 'reburger_maggio' | 'ALL' #}
   {% set _brand = brand or (user.store if user and user.store) or '' %}
+  {% set mixed_brands = false %}
+  {% if user and user.role=='admin' and header_stores %}
+    {% set has_spinza = 'spinza' in header_stores %}
+    {% set has_reburger = 'reburger_maggio' in header_stores or 'reburger_camaldoli' in header_stores %}
+    {% set mixed_brands = has_spinza and has_reburger %}
+    {% set _brand = 'ALL' if mixed_brands else ('spinza' if has_spinza else 'reburger_camaldoli') %}
+  {% endif %}
   {% if _brand == 'spinza' %}
     <link rel="icon" href="/static/logo_omino_spinza.png" />
   {% elif _brand.startswith('reburger') %}
@@ -130,6 +137,7 @@
 
   .header-store-picker{position:relative;max-width:min(420px,85vw)}.header-store-picker summary{cursor:pointer;padding:9px 12px;border:1px solid var(--line);border-radius:10px;font-size:13px}.header-store-options{position:absolute;top:100%;right:0;z-index:2000;min-width:260px;max-width:85vw;padding:12px;background:var(--panel,#fff);border:1px solid var(--line);border-radius:12px;box-shadow:0 6px 24px #0003}.brand-store-switch .header-store-options label{font-size:13px;text-transform:none;letter-spacing:normal;display:flex;align-items:center;gap:8px;margin:10px 0}.header-store-options input{width:18px;height:18px}.header-store-options button{width:100%;margin-top:8px}
 @media(max-width:600px){.header-store-options{position:fixed;left:12px;right:12px;top:110px;min-width:0;max-width:none;box-sizing:border-box;max-height:70vh;overflow:auto}}
+.brand-logos-mixed{display:flex;align-items:center;gap:10px;flex-shrink:0}.brand-logo-plus{font-size:24px;font-weight:600;color:var(--muted)}body header .brand-line .brand-logos-mixed img.brand-logo{width:110px!important;max-width:110px!important}@media(max-width:600px){body header .brand-line .brand-logos-mixed img.brand-logo{width:78px!important;max-width:78px!important}.brand-logos-mixed{gap:7px}.brand-logo-plus{font-size:20px}}
 </style>
 
 
@@ -308,7 +316,7 @@
     body header .brand-line img.brand-logo{display:block;position:static!important;width:154px!important;height:auto!important;max-width:154px!important;max-height:none!important;object-fit:contain;filter:none!important;opacity:1!important;flex-shrink:0}
     @media(max-width:600px){body header .brand-line img.brand-logo{width:100px!important;max-width:100px!important;height:auto!important}}
   </style>
-  {% if user and user.role == 'admin' %}<link rel="stylesheet" href="/static/css/admin-navigation.css?v=6">{% endif %}
+  {% if user and user.role == 'admin' %}<link rel="stylesheet" href="/static/css/admin-navigation.css?v=7">{% endif %}
 </head>
 <body class="brand-{{ _brand or 'ALL' }}">
 <div id="pageProgress" aria-hidden="true"></div>
@@ -320,7 +328,9 @@
 <header{% if user and user.role == 'admin' %} class="admin-header"{% endif %}>
   <div class="brand-block">
     <div class="brand-line">
-      {% if _brand == 'spinza' %}
+      {% if mixed_brands %}
+        <div class="brand-logos-mixed" aria-label="Spinza più Reburger"><img class="brand-logo brand-logo-spinza" src="/static/logo_spinza_header.svg?v=20261029fix2" alt="Spinza"><span class="brand-logo-plus" aria-hidden="true">+</span><img class="brand-logo brand-logo-reburger" src="/static/logo_reburger_header.svg?v=20261029fix2" alt="Reburger"></div>
+      {% elif _brand == 'spinza' %}
         <img class="brand-logo brand-logo-spinza" src="/static/logo_spinza_header.svg?v=20261029fix2" alt="Spinza" />
       {% elif _brand.startswith('reburger') %}
         <img class="brand-logo brand-logo-reburger" src="/static/logo_reburger_header.svg?v=20261029fix2" alt="Reburger" />
