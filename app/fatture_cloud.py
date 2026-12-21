@@ -58,6 +58,7 @@ def schema(cur):
         due_date TEXT NOT NULL,payload TEXT NOT NULL,store TEXT NOT NULL DEFAULT '',review TEXT NOT NULL DEFAULT 'review',
         target_key TEXT NOT NULL DEFAULT '',declared_open INTEGER NOT NULL DEFAULT 0,local_payments TEXT NOT NULL DEFAULT '[]',local_due TEXT NOT NULL DEFAULT '',
         updated_at TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1)''')
+    cur.execute('CREATE TABLE IF NOT EXISTS fic_company_stores (company_id INTEGER NOT NULL, store TEXT NOT NULL, PRIMARY KEY(company_id,store))')
     cur.execute('CREATE INDEX IF NOT EXISTS fic_doc_company ON fic_documents(company_id,doc_date)')
     cur.execute('''CREATE TABLE IF NOT EXISTS fic_audit (id TEXT PRIMARY KEY,document_key TEXT NOT NULL,
         username TEXT NOT NULL,action TEXT NOT NULL,before_json TEXT NOT NULL,after_json TEXT NOT NULL,created_at TEXT NOT NULL)''')
@@ -351,19 +352,27 @@ def install(app,site):
         with connect() as db:
             cur=db.cursor();connection=bool(cur.execute('SELECT id FROM fic_connection WHERE id=1').fetchone())
             companies=[dict(r) for r in cur.execute('SELECT * FROM fic_companies ORDER BY name').fetchall()]
+            company_stores={}
+            for mapping in cur.execute('SELECT company_id,store FROM fic_company_stores ORDER BY store').fetchall():
+                company_stores.setdefault(mapping['company_id'],[]).append(mapping['store'])
+            for company_row in companies:company_row['stores']=company_stores.get(company_row['id'],[])
             # Local metadata only. Opening a page never causes API/photo calls.
             docs=[dict(r) for r in cur.execute('SELECT * FROM fic_documents ORDER BY doc_date DESC,key').fetchall()]
             old=expenses(cur) if docs else []
         names={r['id']:r['name'] for r in companies};rows=[]
         for row in docs:
             row['company']=names.get(row['company_id'],'Azienda');row.update(effective(row))
+            row['company_stores']=company_stores.get(row['company_id'],[])
+            row['store_label']=site['STORES'].get(row['store']) or (' · '.join(site['STORES'][key] for key in row['company_stores'] if key in site['STORES']) if row['company_stores'] else 'Negozio da assegnare')
             row['duplicates']=candidates(row,old,docs) if row['review'] not in ('ignored','linked') else []
             row['overdue']=bool(row['remaining'] and row['due'] and row['due']<today().isoformat() and row['state'] in ('open','partial'))
             row['week']=bool(row['remaining'] and row['due'] and today().isoformat()<=row['due']<=(today()+timedelta(days=7)).isoformat() and row['state'] in ('open','partial'))
             row['broken_link']=bool(row['target_key']) and not any(e['key']==row['target_key'] for e in old) and not any(d['key']==row['target_key'] and d['review']=='confirmed' for d in docs)
             row['needs_review']=row['review']=='review' or row['state']=='unknown' or not row['store'] or row['broken_link']
             if company and row['company_id']!=company:continue
-            if store!='ALL' and row['store'] not in ('',store):continue
+            if store!='ALL':
+                if row['store'] and row['store']!=store:continue
+                if not row['store'] and row['company_stores'] and store not in row['company_stores']:continue
             if start and (not row['doc_date'] or row['doc_date']<start):continue
             if end and (not row['doc_date'] or row['doc_date']>end):continue
             if q.casefold() not in (' '.join([row['supplier'],row['number'],row['company'],row['payload']['description']])).casefold():continue
@@ -464,11 +473,19 @@ def install(app,site):
         try:cid=int(form.get('company_id',''))
         except ValueError:raise HTTPException(422,'Azienda non valida.')
         start=day(form.get('start_date'));store=str(form.get('default_store',''))
+        linked_stores=list(dict.fromkeys(str(key) for key in form.getlist('company_stores')))
+        if any(key not in site['STORES'] for key in linked_stores):raise HTTPException(422,'Negozio non valido.')
+        if 'stores_configured' in form and not linked_stores:raise HTTPException(422,'Seleziona almeno un negozio per l’azienda.')
+        if linked_stores and store and store not in linked_stores:raise HTTPException(422,'Il negozio predefinito deve appartenere all’azienda.')
         if not start or start>today().isoformat() or store and store not in site['STORES']:raise HTTPException(422,'Controlla data iniziale e negozio.')
         with connect() as db:
             row=db.cursor().execute(f'''UPDATE fic_companies SET enabled={p()},default_store={p()},start_date={p()},next_sync=0
                 WHERE id={p()} AND available=1 RETURNING id''',(1 if form.get('enabled')=='1' else 0,store,start,cid)).fetchone()
             if not row:raise HTTPException(404,'Azienda non autorizzata.')
+            if 'stores_configured' in form or linked_stores:
+                cur=db.cursor()
+                cur.execute(f'DELETE FROM fic_company_stores WHERE company_id={p()}',(cid,))
+                for key in linked_stores:cur.execute(f'INSERT INTO fic_company_stores(company_id,store) VALUES({p()},{p()})',(cid,key))
         return redirect('Impostazioni salvate. Le aziende attivate saranno aggiornate in background; nessuna lettura AI.')
 
     @app.post(ROOT+'/aggiorna')

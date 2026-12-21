@@ -57,3 +57,11 @@ Per revocare anche il consenso remoto usare le applicazioni collegate di Fatture
 Errori di licenza, permessi, rate limit o rete sono esposti nella scheda dell'azienda; nessun
 messaggio di errore contiene risposte API, credenziali o URL firmati. Nessun importo mancante
 viene stimato e nessuna assenza nell'ultima risposta cancella i documenti precedenti.
+
+## Azienda con più negozi
+
+In Aziende e sincronizzazione si selezionano i negozi appartenenti all’azienda.
+Le fatture senza attribuzione specifica sono visibili in ognuno di quei negozi,
+con un solo ID documento e nessuna duplicazione nella vista complessiva.
+L’attribuzione del costo resta distinta: selezionare due negozi non suddivide
+né duplica automaticamente il pagamento nei totali dei due locali.

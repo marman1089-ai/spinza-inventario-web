@@ -94,6 +94,25 @@ class CloudTests(unittest.TestCase):
                 self.assertEqual(self.client.get(fic.ROOT+'/callback',params={'state':state,'code':'test'}).status_code,400)
                 network.assert_not_called()
 
+    def test_company_two_store_membership_without_invoice_or_ledger_duplication(self):
+        from bs4 import BeautifulSoup
+        self.sql("INSERT INTO fic_companies(id,name,vat,start_date) VALUES(1,'Reburger','07547570486','2026-10-01')")
+        key=self.insert()
+        payload=dict(csrf=self.csrf(),company_id='1',start_date='2026-10-01',default_store='',stores_configured='1',company_stores=['reburger_camaldoli','reburger_maggio'])
+        result=self.client.post(fic.ROOT+'/azienda',data=payload,follow_redirects=False)
+        self.assertEqual(result.status_code,303,result.text)
+        for store,count in [('reburger_camaldoli',1),('reburger_maggio',1),('spinza',0),('ALL',1)]:
+            page=self.client.get(fic.ROOT,params={'store':store})
+            self.assertEqual(page.status_code,200)
+            self.assertEqual(len(BeautifulSoup(page.text,'html.parser').select('.fc-row')),count)
+        self.assertEqual(len(self.sql('SELECT * FROM fic_documents')),1)
+        self.assertEqual(self.row(key)['store'],'')
+        with db.connect() as conn:
+            self.assertFalse(any(row['status']=='paid' for row in fic.archive_rows(conn.cursor())))
+        payload['company_stores']=['invalid']
+        self.assertEqual(self.client.post(fic.ROOT+'/azienda',data=payload).status_code,422)
+        self.assertEqual(len(self.sql('SELECT * FROM fic_company_stores')),2)
+
     def test_paid_and_pending_documents_not_confused_missing_fields_and_currency(self):
         k=self.insert(source='pending',data=remote(payments_list=[dict(amount=100,paid_date='2026-11-05')]))
         self.assertEqual(fic.effective(self.row(k))['state'],'unknown')
