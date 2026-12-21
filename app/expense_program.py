@@ -11,6 +11,7 @@ import json
 import secrets
 import sqlite3
 import tempfile
+from threading import Lock
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -60,6 +61,28 @@ def schema(cur):
     cur.execute('CREATE TABLE IF NOT EXISTS expense_native_actions (token TEXT PRIMARY KEY,method TEXT NOT NULL,path TEXT NOT NULL,applied_at TEXT NOT NULL)')
     cur.execute('''CREATE TABLE IF NOT EXISTS expense_archive_links (
         source_key TEXT PRIMARY KEY, target_key TEXT NOT NULL, username TEXT NOT NULL, linked_at TEXT NOT NULL)''')
+
+
+_snapshot_lock=Lock()
+_snapshot_cache=None
+
+
+def read_snapshot(cur):
+    """Reuse immutable bytes only after checking the authoritative DB revision."""
+    global _snapshot_cache
+    from . import db as database
+    target='postgres' if using_postgres() else str(database.SQLITE_PATH.resolve())
+    header=cur.execute('SELECT revision,imported_sha,updated_at FROM expense_program_state WHERE id=1').fetchone()
+    if not header:return None
+    key=(target,header['revision'],header['imported_sha'],str(header['updated_at']))
+    with _snapshot_lock:
+        if _snapshot_cache is not None and _snapshot_cache[0]==key:return _snapshot_cache[1]
+        row=cur.execute('SELECT data,revision,imported_sha,updated_at FROM expense_program_state WHERE id=1').fetchone()
+        if not row:return None
+        data=bytes(row['data']);key=(target,row['revision'],row['imported_sha'],str(row['updated_at']))
+        # One bounded entry per process; never cache sessions, permissions or URLs.
+        _snapshot_cache=(key,data) if len(data)<=32*1024*1024 else None
+        return data
 
 
 @contextmanager

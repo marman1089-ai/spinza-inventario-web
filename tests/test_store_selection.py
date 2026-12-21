@@ -64,3 +64,20 @@ class StoreSelectionTests(unittest.TestCase):
         self.assertTrue(seen)
         self.assertTrue(all(ids=={2,3} for ids in seen),seen)
         self.assertEqual(self.sql('SELECT data FROM expense_program_state')[0]['data'],before)
+
+    def test_batched_dashboard_totals_preserve_current_previous_today_and_scope(self):
+        from datetime import date
+        class FixedDate(date):
+            @classmethod
+            def today(cls):return cls(2026,12,21)
+        with main.connect() as conn:
+            cur=conn.cursor()
+            for store,day,amount in [('spinza','2026-11-20',100),('spinza','2026-11-21',200),('spinza','2026-10-20',50),('spinza','2026-12-21',7),('reburger_camaldoli','2026-11-20',999)]:
+                main._insert_cash_entry_compat(cur,store,day,'Cash',amount,'','testadmin')
+            with patch.object(main,'date',FixedDate):
+                result=main._build_cash_dashboard(cur,'spinza','month','2026-11-20',expense_rows=[])
+        totals=result[1]
+        self.assertEqual(totals['income_period'],300)
+        self.assertEqual(totals['income_previous_period'],50)
+        self.assertEqual(totals['income_today'],7)
+        self.assertEqual(totals['entries_count'],4)

@@ -65,3 +65,16 @@ Le fatture senza attribuzione specifica sono visibili in ognuno di quei negozi,
 con un solo ID documento e nessuna duplicazione nella vista complessiva.
 L’attribuzione del costo resta distinta: selezionare due negozi non suddivide
 né duplica automaticamente il pagamento nei totali dei due locali.
+
+## Lettura dei documenti
+
+Visualizza PDF apre l’allegato PDF, se fornito, oppure il PDF allegato dentro
+l’XML. In assenza di PDF del fornitore genera una copia leggibile dei dati XML,
+esplicitamente distinta dal documento fiscale elettronico originale.
+L’XML rimane scaricabile da Apri originale. Accesso riservato agli admin;
+nessun OCR, nessun credito AI e nessuna modifica a pagamenti o scadenze.
+
+La ricerca duplicati della pagina usa indici calcolati sui dati correnti;
+i controlli di conferma rimangono invariati. Le copie del programma spese
+sono lette in memoria e i byte sono riutilizzati solo dopo aver verificato
+la revisione autorevole sul database. Nessuna cache di sessioni o permessi.

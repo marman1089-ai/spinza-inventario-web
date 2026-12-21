@@ -1,5 +1,7 @@
 """Unified read-through expense archive. Documents are evidence, never automatically payments."""
 import json
+import sqlite3
+from contextlib import contextmanager
 import secrets
 from collections import Counter,defaultdict
 from datetime import date
@@ -9,7 +11,7 @@ from fastapi import Request,HTTPException
 from fastapi.responses import RedirectResponse,JSONResponse
 from .db import connect,using_postgres
 from .store_selection import includes as selected_store_includes
-from .expense_program import schema,p,local_copy,legacy_connect,STORE_MAP,stamp
+from .expense_program import schema,p,read_snapshot,STORE_MAP,stamp
 from .cash_treasury import ensure_schema as cash_schema
 
 
@@ -18,7 +20,16 @@ def record(key,store,day,description,amount,category,origin,status,url,method=''
     return dict(key=key,store=store,day=str(day or '')[:10],description=description or 'Senza descrizione',amount=amount,category=category or 'Da classificare',origin=origin,status=status,url=url,method=method,provenance=[],possible_duplicate=False)
 
 
-def collect(cur, include_documents=True):
+@contextmanager
+def planner_read_copy(data):
+    """Private disposable read snapshot, without temporary files or persisted edits."""
+    db=sqlite3.connect(':memory:');db.row_factory=sqlite3.Row
+    try:
+        db.deserialize(bytes(data));yield db
+    finally:db.close()
+
+
+def collect(cur, include_documents=True, include_cloud=True):
     rows=[]
     postings={r['source_key']:r for r in cur.execute('SELECT * FROM expense_program_postings').fetchall()}
     cash_tokens={r['cash_token'] for r in postings.values() if r['cash_token']}
@@ -35,32 +46,31 @@ def collect(cur, include_documents=True):
         JOIN closure_report_expenses e ON e.report_id=r.id LEFT JOIN closure_report_exports x ON x.report_id=r.id WHERE x.report_id IS NULL''').fetchall():
         for i,line in enumerate(json.loads(r['lines_json'] or '[]')):
             rows.append(record(f'report:{r["id"]}:{i}',r['store'],r['closure_date'],line.get('name'),int(line['cents']),'Spese chiusura','Report in verifica','document','/report-chiusura?'+urlencode(dict(store=r['store'],day=str(r['closure_date']))),'Contanti'))
-    state=cur.execute('SELECT data FROM expense_program_state WHERE id=1').fetchone()
-    if state:
-        with local_copy(state['data']):
-            with legacy_connect() as db:
-                payments=db.execute('SELECT * FROM payments').fetchall()
-                for r in payments:
-                    key='payment:'+str(r['id']);link=postings.get(key)
-                    if link and link['expense_id'] is not None:
-                        native=next((x for x in rows if x['key']=='uscita:'+str(link['expense_id'])),None)
-                        if native:
-                            native['provenance'].append(dict(description='Programma spese · pagamento #'+str(r['id']),url='/gestionale/spese-pagamenti',key=''))
-                            continue
-                    rows.append(record(key,STORE_MAP.get(r['store_id'],'aziende'),r['paid_at'] if r['status']=='paid' else r['due_date'],r['description'],r['amount_cents'],r['category'],'Programma spese','paid' if r['status']=='paid' else 'open','/gestionale/spese-pagamenti','Non indicato' if r['status']=='paid' else ''))
-                for r in db.execute('SELECT v.*,b.description,b.category FROM variable_purchases v JOIN variable_budgets b ON b.id=v.budget_id WHERE v.payment_id IS NULL'):
-                    if 'purchase:'+str(r['id']) in postings:continue
-                    rows.append(record('purchase:'+str(r['id']),STORE_MAP.get(r['store_id'],'aziende'),r['paid_at'] or r['due_date'] or r['purchase_date'],r['description'],r['amount_cents'],r['category'],'Ordini programma spese','paid' if r['status']=='paid' else 'open','/gestionale/spese-pagamenti'))
-                for r in db.execute('SELECT * FROM baseline_expenses'):
-                    rows.append(record('baseline:'+str(r['id']),STORE_MAP.get(r['store_id'],'aziende'),str(r['report_month'])+'-01',r['description'],r['amount_cents'],r['category'],'Riferimento storico del programma','reference','/gestionale/spese-pagamenti'))
-                linked_fixed={(r['fixed_expense_id'],r['due_date']) for r in payments if r['fixed_expense_id']}
-                for r in db.execute('SELECT * FROM fixed_expenses WHERE active=1'):
-                    if (r['id'],r['next_due_date']) in linked_fixed:continue
-                    rows.append(record('fixed:'+str(r['id']),STORE_MAP.get(r['store_id'],'aziende'),r['next_due_date'],r['description'],r['amount_cents'],r['category'],'Prossima rata fissa','open','/gestionale/spese-pagamenti'))
-                for r in db.execute('SELECT * FROM imported_fixed_settlements'):
-                    if 'settled:'+str(r['id']) in postings:continue
-                    source=json.loads(r['original_json'])
-                    rows.append(record('settled:'+str(r['id']),STORE_MAP.get(source['store_id'],'aziende'),r['due_date'],source['description'],r['actual_cents'],source.get('category'),'Rata fissa saldata prima dell’importazione','settled','/gestionale/tutte-le-spese'))
+    snapshot=read_snapshot(cur)
+    if snapshot:
+        with planner_read_copy(snapshot) as db:
+            payments=db.execute('SELECT * FROM payments').fetchall()
+            for r in payments:
+                key='payment:'+str(r['id']);link=postings.get(key)
+                if link and link['expense_id'] is not None:
+                    native=next((x for x in rows if x['key']=='uscita:'+str(link['expense_id'])),None)
+                    if native:
+                        native['provenance'].append(dict(description='Programma spese · pagamento #'+str(r['id']),url='/gestionale/spese-pagamenti',key=''))
+                        continue
+                rows.append(record(key,STORE_MAP.get(r['store_id'],'aziende'),r['paid_at'] if r['status']=='paid' else r['due_date'],r['description'],r['amount_cents'],r['category'],'Programma spese','paid' if r['status']=='paid' else 'open','/gestionale/spese-pagamenti','Non indicato' if r['status']=='paid' else ''))
+            for r in db.execute('SELECT v.*,b.description,b.category FROM variable_purchases v JOIN variable_budgets b ON b.id=v.budget_id WHERE v.payment_id IS NULL'):
+                if 'purchase:'+str(r['id']) in postings:continue
+                rows.append(record('purchase:'+str(r['id']),STORE_MAP.get(r['store_id'],'aziende'),r['paid_at'] or r['due_date'] or r['purchase_date'],r['description'],r['amount_cents'],r['category'],'Ordini programma spese','paid' if r['status']=='paid' else 'open','/gestionale/spese-pagamenti'))
+            for r in db.execute('SELECT * FROM baseline_expenses'):
+                rows.append(record('baseline:'+str(r['id']),STORE_MAP.get(r['store_id'],'aziende'),str(r['report_month'])+'-01',r['description'],r['amount_cents'],r['category'],'Riferimento storico del programma','reference','/gestionale/spese-pagamenti'))
+            linked_fixed={(r['fixed_expense_id'],r['due_date']) for r in payments if r['fixed_expense_id']}
+            for r in db.execute('SELECT * FROM fixed_expenses WHERE active=1'):
+                if (r['id'],r['next_due_date']) in linked_fixed:continue
+                rows.append(record('fixed:'+str(r['id']),STORE_MAP.get(r['store_id'],'aziende'),r['next_due_date'],r['description'],r['amount_cents'],r['category'],'Prossima rata fissa','open','/gestionale/spese-pagamenti'))
+            for r in db.execute('SELECT * FROM imported_fixed_settlements'):
+                if 'settled:'+str(r['id']) in postings:continue
+                source=json.loads(r['original_json'])
+                rows.append(record('settled:'+str(r['id']),STORE_MAP.get(source['store_id'],'aziende'),r['due_date'],source['description'],r['actual_cents'],source.get('category'),'Rata fissa saldata prima dell’importazione','settled','/gestionale/tutte-le-spese'))
     if include_documents:
         for kind,table,datecol in [('fatture','invoices_docs','doc_date'),('spese-secondarie','secondary_expenses','expense_date')]:
             for r in cur.execute(f'''SELECT s.id,s.store,s.{datecol} AS day,s.filename,d.supplier,d.amount,d.description FROM {table} s
@@ -79,7 +89,7 @@ def collect(cur, include_documents=True):
             if target:target['provenance'].append(dict(description='Ricevuta: '+(r['description'] or r['filename']),url=url,key=''))
             else:rows.append(record(key,r['store'],r['receipt_date'],r['description'] or r['filename'],None,'Da classificare','Ricevute cash','document',url))
     from .fatture_cloud import archive_rows as cloud_rows, attach_provenance
-    rows.extend(cloud_rows(cur))
+    if include_cloud:rows.extend(cloud_rows(cur,include_review=include_documents))
     attach_provenance(cur,rows)
     categories={r['source_key']:r['category'] for r in cur.execute('SELECT * FROM expense_archive_categories').fetchall()}
     bykey={r['key']:r for r in rows}

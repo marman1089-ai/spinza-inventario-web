@@ -116,6 +116,16 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(self.client.post(fic.ROOT+'/azienda',data=payload).status_code,422)
         self.assertEqual(len(self.sql('SELECT * FROM fic_company_stores')),2)
 
+    def test_duplicate_index_matches_original_rules(self):
+        docs=[]
+        for i in range(45):
+            record=fic.normalize(remote(id=i,number='' if i%7==0 else 'INV-'+str(i%9),amount=None if i%11==0 else (i%5)*10,entity={'name':'Fornitore '+str(i%4),'vat_number':'IT0123456789'+str(i%4)}),'registered')
+            record.update(key='fic:1:registered:'+str(i),company_id=1+i%2,remote_id=i,review='ignored' if i%13==0 else 'review',store=['','spinza','reburger_maggio'][i%3],local_payments='[]',local_due='',declared_open=0)
+            docs.append(record)
+        expenses=[dict(key='payment:'+str(i),store=['spinza','reburger_maggio','reburger_camaldoli'][i%3],description='Fornitore '+str(i%4)+' INV-'+str(i%9),amount=(i%5)*1000,day='2026-11-02' if i%2 else '2026-10-15',status='paid' if i%2 else 'open',url='/gestionale/spese-pagamenti') for i in range(60)]
+        index=fic.CandidateIndex(expenses,docs)
+        for row in docs:self.assertEqual(index.matches(row),fic.candidates(row,expenses,docs))
+
     def test_paid_and_pending_documents_not_confused_missing_fields_and_currency(self):
         k=self.insert(source='pending',data=remote(payments_list=[dict(amount=100,paid_date='2026-11-05')]))
         self.assertEqual(fic.effective(self.row(k))['state'],'unknown')

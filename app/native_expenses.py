@@ -47,12 +47,12 @@ TABS={'home':'Cruscotto','payments':'Spese da pagare','selected':'Spese selezion
 
 @contextmanager
 def memory_data():
-    with connect() as conn:row=conn.cursor().execute('SELECT data FROM expense_program_state WHERE id=1').fetchone()
-    if not row:
+    with connect() as conn:data=program.read_snapshot(conn.cursor())
+    if data is None:
         yield None;return
     db=sqlite3.connect(':memory:');db.row_factory=sqlite3.Row
     try:
-        db.deserialize(bytes(row['data']))
+        db.deserialize(data)
         from .store_selection import selected
         chosen=selected()
         if chosen:

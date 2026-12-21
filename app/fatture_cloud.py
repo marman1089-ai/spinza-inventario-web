@@ -3,7 +3,7 @@ Incoming/registered are import states, never evidence of payment. Approval and
 provenance links gate accounting so a photograph and its invoice are not paid twice.
 """
 import base64
-from collections import Counter
+from collections import Counter, defaultdict
 import hashlib
 import hmac
 import json
@@ -20,7 +20,7 @@ from urllib.error import HTTPError, URLError
 from zoneinfo import ZoneInfo
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Request, HTTPException
-from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.responses import RedirectResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from .db import connect, using_postgres
 
@@ -285,13 +285,45 @@ def candidates(row,expenses,documents):
     return matches
 
 
-def archive_rows(cur):
+class CandidateIndex:
+    """Normalize once per page; preserve the exact existing duplicate rules."""
+    def __init__(self,expenses,documents):
+        self.documents=documents;self.strong=defaultdict(list);self.possible=defaultdict(list)
+        for index,row in enumerate(documents):
+            if row['review']=='ignored':continue
+            identity=strong_id(row)
+            if identity:self.strong[identity].append(index)
+            self.possible[(row['company_id'],row['doc_date'],row['amount_cents'],norm(row['supplier']))].append(index)
+        self.expenses=[(row,norm(row['description'])) for row in expenses]
+    def matches(self,row):
+        indices=set(self.strong.get(strong_id(row),()))
+        if row['amount_cents'] is not None:
+            indices.update(self.possible.get((row['company_id'],row['doc_date'],row['amount_cents'],norm(row['supplier'])),()))
+        matches=[]
+        for index in sorted(indices):
+            other=self.documents[index]
+            if other['key']==row['key']:continue
+            exact=strong_id(row) is not None and strong_id(row)==strong_id(other)
+            matches.append(dict(key=other['key'],description=other['supplier']+' · '+other['number'],status=effective(other)['state_label'],reason='Stesso numero, fornitore e data' if exact else 'Stessi fornitore, data e importo',url=ROOT+'?document='+other['key']))
+        stores={'spinza'} if row.get('store')=='spinza' else {'reburger_camaldoli','reburger_maggio'} if row.get('store') in ('reburger_camaldoli','reburger_maggio') else None
+        name=norm(row['supplier']);number=norm(row['number'])
+        for expense,desc in self.expenses:
+            if stores and expense['store'] not in stores:continue
+            same_amount=row['amount_cents'] is not None and expense['amount']==row['amount_cents']
+            same_supplier=bool(name) and (name in desc or desc in name and len(desc)>5)
+            if (same_amount and (same_supplier or expense['day']==row['doc_date'])) or (same_supplier and bool(row['number']) and number in desc):
+                matches.append(dict(key=expense['key'],description=expense['description'],status=expense['status'],reason='Possibile spesa già presente: controlla documento e pagamento',url=expense['url']))
+        return matches
+
+
+def archive_rows(cur, include_review=True):
     """Only explicitly reviewed, allocated invoices enter the common expense ledger."""
     exists=cur.execute("SELECT to_regclass('public.fic_documents') AS name" if using_postgres() else "SELECT name FROM sqlite_master WHERE type='table' AND name='fic_documents'").fetchone()
     if not exists or not exists['name']:return []
     from .expense_archive import record
     rows=[]
-    for source in cur.execute("SELECT * FROM fic_documents WHERE review IN ('confirmed','review') AND target_key=''").fetchall():
+    reviews="review IN ('confirmed','review')" if include_review else "review='confirmed'"
+    for source in cur.execute("SELECT * FROM fic_documents WHERE "+reviews+" AND target_key=''").fetchall():
         row=dict(source)
         e=effective(row)
         desc=row['supplier']+' · fattura '+(row['number'] or str(row['remote_id']))
@@ -327,7 +359,7 @@ def install(app,site):
     def redirect(message):return RedirectResponse(ROOT+'?'+urlencode({'message':message}),303,headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
     def expenses(cur):
         from .expense_archive import collect
-        return [r for r in collect(cur) if r['origin']!='Fatture in Cloud']
+        return [r for r in collect(cur,include_cloud=False) if r['origin']!='Fatture in Cloud']
 
     @app.on_event('startup')
     def startup():
@@ -360,14 +392,16 @@ def install(app,site):
             docs=[dict(r) for r in cur.execute('SELECT * FROM fic_documents ORDER BY doc_date DESC,key').fetchall()]
             old=expenses(cur) if docs else []
         names={r['id']:r['name'] for r in companies};rows=[]
+        match_index=CandidateIndex(old,docs)
+        expense_keys={r['key'] for r in old};confirmed_keys={d['key'] for d in docs if d['review']=='confirmed'}
         for row in docs:
             row['company']=names.get(row['company_id'],'Azienda');row.update(effective(row))
             row['company_stores']=company_stores.get(row['company_id'],[])
             row['store_label']=site['STORES'].get(row['store']) or (' · '.join(site['STORES'][key] for key in row['company_stores'] if key in site['STORES']) if row['company_stores'] else 'Negozio da assegnare')
-            row['duplicates']=candidates(row,old,docs) if row['review'] not in ('ignored','linked') else []
+            row['duplicates']=match_index.matches(row) if row['review'] not in ('ignored','linked') else []
             row['overdue']=bool(row['remaining'] and row['due'] and row['due']<today().isoformat() and row['state'] in ('open','partial'))
             row['week']=bool(row['remaining'] and row['due'] and today().isoformat()<=row['due']<=(today()+timedelta(days=7)).isoformat() and row['state'] in ('open','partial'))
-            row['broken_link']=bool(row['target_key']) and not any(e['key']==row['target_key'] for e in old) and not any(d['key']==row['target_key'] and d['review']=='confirmed' for d in docs)
+            row['broken_link']=bool(row['target_key']) and row['target_key'] not in expense_keys and row['target_key'] not in confirmed_keys
             row['needs_review']=row['review']=='review' or row['state']=='unknown' or not row['store'] or row['broken_link']
             if company and row['company_id']!=company:continue
             from .store_selection import selected as display_stores
@@ -396,7 +430,7 @@ def install(app,site):
         count=len(rows);page=max(1,page)
         selected=next((r for r in docs if r['key']==document),None)
         if selected:
-            selected['company']=names.get(selected['company_id'],'Azienda');selected.update(effective(selected));selected['duplicates']=candidates(selected,old,docs)
+            selected['company']=names.get(selected['company_id'],'Azienda');selected.update(effective(selected));selected['duplicates']=match_index.matches(selected)
         return site['render']('fatture_cloud.html',request=request,user=user,root=ROOT,connected=connection,configured=configured(),
             readiness=readiness(),companies=companies,rows=rows[(page-1)*25:page*25],count=count,page=page,tab=tab,company=company,store=store,
             start=start,end=end,q=q,summary=summary,selected=selected,syncing=any(c['enabled'] and (c['lease_until']>time.time() or not c['next_sync']) for c in companies),csrf=csrf(request),stores=site['STORES'],message=message,today=today().isoformat(),
@@ -562,6 +596,23 @@ def install(app,site):
                 return row['key']
         key=await run_in_threadpool(save)
         return RedirectResponse(ROOT+'?'+urlencode(dict(document=key,message='Modifica salvata. Nessun pagamento bancario eseguito.')),303)
+
+    @app.get(ROOT+'/pdf')
+    def readable_pdf(request:Request,key:str):
+        admin(request)
+        with connect() as db:row=db.cursor().execute(f'SELECT * FROM fic_documents WHERE key={p()}',(key,)).fetchone()
+        if not row:raise HTTPException(404,'Documento non trovato.')
+        path=f'/c/{row["company_id"]}/received_documents'+('/pending' if row['source']=='pending' else '')+'/'+str(row['remote_id'])
+        try:
+            remote=api(path+'?fieldset=detailed').get('data') or {}
+            from .fatture_cloud_xml import download
+            data=download(str(remote.get('attachment_url') or ''))
+            if not data.startswith(b'%PDF'):
+                from .fatture_cloud_pdf import make_pdf
+                data=make_pdf(data)
+        except CloudError as exc:raise HTTPException(502,str(exc))
+        except Exception:raise HTTPException(422,'Copia PDF non disponibile per questo allegato. Usa Apri originale per scaricare il file fornito da Fatture in Cloud.')
+        return Response(data,media_type='application/pdf',headers={'Content-Disposition':'inline; filename="fattura-leggibile.pdf"','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
     @app.get(ROOT+'/originale')
     def original(request:Request,key:str):

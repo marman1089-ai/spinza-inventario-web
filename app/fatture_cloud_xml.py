@@ -35,10 +35,14 @@ def parse(data):
     result['items_list']=[dict(name=value(item,'Descrizione'),qty=value(item,'Quantita') or None,net_price=value(item,'PrezzoUnitario') or None) for item in body.findall('DatiBeniServizi/DettaglioLinee')[:300]]
     return result
 
+def download(url):
+    if not allowed(url):raise ValueError('Dominio allegato non supportato.')
+    opener=build_opener(RestrictedRedirects())
+    with opener.open(Request(url,headers={'User-Agent':'Reburger-gestionale/1.0'}),timeout=15) as response:data=response.read(LIMIT+1)
+    if len(data)>LIMIT:raise ValueError('Allegato troppo grande per la copia PDF.')
+    return data
+
+
 def retrieve(url):
-    if not allowed(url):return None
-    try:
-        opener=build_opener(RestrictedRedirects())
-        with opener.open(Request(url,headers={'User-Agent':'Reburger-gestionale/1.0'}),timeout=8) as response:data=response.read(LIMIT+1)
-        return parse(data)
+    try:return parse(download(url))
     except Exception:return None  # The API metadata stays available; no URLs or signed tokens in logs.

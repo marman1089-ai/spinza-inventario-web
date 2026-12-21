@@ -2493,13 +2493,18 @@ def _build_cash_dashboard(cur, scope_store: str, period_type: str = 'week', anch
             'net_total': total_in - total_out,
         })
 
-    income_current = _fetch_one_float(cur, f"SELECT COALESCE(SUM(amount),0) FROM cash_entries WHERE {where_sql} AND flow_date BETWEEN {ph} AND {ph}", params + (start_s, end_s))
+    entry_totals=cur.execute(f"""SELECT COUNT(*) AS entries_count,
+        COALESCE(SUM(CASE WHEN flow_date BETWEEN {ph} AND {ph} THEN amount ELSE 0 END),0) AS income_current,
+        COALESCE(SUM(CASE WHEN flow_date BETWEEN {ph} AND {ph} THEN amount ELSE 0 END),0) AS income_previous,
+        COALESCE(SUM(CASE WHEN flow_date={ph} THEN amount ELSE 0 END),0) AS income_today
+        FROM cash_entries WHERE {where_sql}""",(start_s,end_s,prev_start_s,prev_end_s,date.today().isoformat(),*params)).fetchone()
+    income_current=float(entry_totals['income_current'] or 0)
+    income_previous=float(entry_totals['income_previous'] or 0)
     expense_current = sum(r['amount'] for r in expense_rows if start_s <= r['flow_date'] <= end_s)
-    income_previous = _fetch_one_float(cur, f"SELECT COALESCE(SUM(amount),0) FROM cash_entries WHERE {where_sql} AND flow_date BETWEEN {ph} AND {ph}", params + (prev_start_s, prev_end_s))
     expense_previous = sum(r['amount'] for r in expense_rows if prev_start_s <= r['flow_date'] <= prev_end_s)
 
     totals = {
-        'income_today': _fetch_one_float(cur, f"SELECT COALESCE(SUM(amount),0) FROM cash_entries WHERE {where_sql} AND flow_date={ph}", params + (date.today().isoformat(),)),
+        'income_today': float(entry_totals['income_today'] or 0),
         'expense_today': sum(r['amount'] for r in expense_rows if r['flow_date']==date.today().isoformat()),
         'income_period': income_current,
         'expense_period': expense_current,
@@ -2510,7 +2515,7 @@ def _build_cash_dashboard(cur, scope_store: str, period_type: str = 'week', anch
         'income_growth_pct': _pct_change(income_current, income_previous),
         'expense_growth_pct': _pct_change(expense_current, expense_previous),
         'net_growth_pct': _pct_change(income_current - expense_current, income_previous - expense_previous),
-        'entries_count': _fetch_one_int(cur, f"SELECT COUNT(*) FROM cash_entries WHERE {where_sql}", params),
+        'entries_count': int(entry_totals['entries_count'] or 0),
         'expenses_count': len(expense_rows),
     }
     totals['net_today'] = totals['income_today'] - totals['expense_today']
@@ -3670,8 +3675,9 @@ def gestionale_home(request: Request, period_type: str = 'month', anchor_date: s
     with connect() as conn:
         cur = conn.cursor()
         condition,args=_cash_scope_where(store)
-        for field,table,extra in [('fatture','invoices_docs',''),('chiusure','closures',''),('spese','secondary_expenses',''),('ordini_aperti','orders'," AND status='in_corso'"),('coda_ordini','order_queue','')]:
-            stats[field]=_fetch_one_int(cur,f'SELECT COUNT(*) FROM {table} WHERE {condition}'+extra,args)
+        stat_sources=[('fatture','invoices_docs',''),('chiusure','closures',''),('spese','secondary_expenses',''),('ordini_aperti','orders'," AND status='in_corso'"),('coda_ordini','order_queue','')]
+        count_sql='SELECT '+','.join(f'(SELECT COUNT(*) FROM {table} WHERE {condition}{extra}) AS {field}' for field,table,extra in stat_sources)
+        stats.update(dict(cur.execute(count_sql,args*len(stat_sources)).fetchone()))
         sql=f"""SELECT * FROM (
             SELECT 'Fattura' AS tipo,supplier AS descrizione,doc_date AS data_doc,uploaded_by,ts FROM invoices_docs WHERE {condition}
             UNION ALL SELECT 'Chiusura','',closure_date,uploaded_by,ts FROM closures WHERE {condition}
