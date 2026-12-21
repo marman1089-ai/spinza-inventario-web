@@ -1,3 +1,4 @@
+from functools import lru_cache
 from .recycle_bin import delete as recycle_delete
 import os
 import datetime
@@ -2059,14 +2060,18 @@ def _apply_category_to_similar_expenses(cur, *, brand: str, pattern_norm: str, n
             changed += 1
     return changed
 
+@lru_cache(maxsize=2048)
+def _compiled_expense_keyword(keyword):
+    norm_k=_normalize_signature(keyword)
+    if not norm_k:return '',None
+    whole_word=len(norm_k)<=4 or ' ' in norm_k or norm_k in {'rent','eni','tim','bit','pos','coin','coins'}
+    return norm_k,re.compile(r'(?<![a-z0-9])'+re.escape(norm_k)+r'(?![a-z0-9])') if whole_word else None
+
+
 def _keyword_matches_normalized(normalized_text: str, keyword: str) -> bool:
-    norm_k = _normalize_signature(keyword)
-    if not norm_k:
-        return False
-    # Parole corte/frasi: match intero per evitare falsi positivi, es. RENIS non deve diventare ENI.
-    if len(norm_k) <= 4 or ' ' in norm_k or norm_k in {'rent', 'eni', 'tim', 'bit', 'pos', 'coin', 'coins'}:
-        return re.search(r'(?<![a-z0-9])' + re.escape(norm_k) + r'(?![a-z0-9])', normalized_text) is not None
-    return norm_k in normalized_text
+    norm_k,pattern=_compiled_expense_keyword(str(keyword or ''))
+    if not norm_k:return False
+    return pattern.search(normalized_text) is not None if pattern is not None else norm_k in normalized_text
 
 
 def _has_any_normalized(text: str, keywords) -> bool:
@@ -2116,7 +2121,7 @@ def _rule_family_match(row):
     return ''
 
 
-def _expense_family(row) -> str:
+def _expense_family_uncached(row) -> str:
     # 1) Movimenti cassa solo se la singola voce lo dice davvero.
     if _is_exact_or_near_cash_movement(row):
         return 'Movimenti cassa'
@@ -2142,6 +2147,18 @@ def _expense_family(row) -> str:
     if _category_is_only_container(category):
         return 'Spese secondarie'
     return _title_case_words(category) if category else 'Spese secondarie'
+
+def _expense_family(row) -> str:
+    request=_render_request.get()
+    if request is None:return _expense_family_uncached(row)
+    cache=getattr(request.state,'expense_family_cache',None)
+    if cache is None:cache={};request.state.expense_family_cache=cache
+    key=tuple(str(row.get(field) or '') for field in ('category','supplier','notes'))
+    if key in cache:return cache[key]
+    result=_expense_family_uncached(row)
+    if len(cache)<4096:cache[key]=result
+    return result
+
 
 def _auto_expense_category(category: str = '', supplier: str = '', notes: str = '') -> str:
     return _expense_family({'category': category or '', 'supplier': supplier or '', 'notes': notes or ''})
@@ -3656,6 +3673,13 @@ def gestionale_home(request: Request, period_type: str = 'month', anchor_date: s
     if not user:
         return RedirectResponse("/", status_code=HTTP_303_SEE_OTHER)
 
+    from time import perf_counter
+    timings=[]
+    def measured(name,operation):
+        began=perf_counter()
+        try:return operation()
+        finally:timings.append((name,(perf_counter()-began)*1000))
+
     brand = _current_store_scope(request, user)
     active_store = request.session.get("active_store") if is_admin(request) else None
     can_view_finance = can_view_management_finance(request, user)
@@ -3686,16 +3710,16 @@ def gestionale_home(request: Request, period_type: str = 'month', anchor_date: s
         recent_docs=[dict(r) for r in cur.execute(sql,args*3).fetchall()]
 
         from .expense_archive import financial_expenses
-        all_expenses = financial_expenses(cur, store)
-        compare, totals, recent_entries, recent_expenses, period_meta, insights = _build_cash_dashboard(cur, store, period_type, anchor_s, expense_rows=all_expenses)
-        period_chart = _build_scope_period_chart(cur, store, period_type, anchor_s, expense_rows=all_expenses)
+        all_expenses = measured('expenses',lambda: financial_expenses(cur, store))
+        compare, totals, recent_entries, recent_expenses, period_meta, insights = measured('cash',lambda: _build_cash_dashboard(cur, store, period_type, anchor_s, expense_rows=all_expenses))
+        period_chart = measured('chart',lambda: _build_scope_period_chart(cur, store, period_type, anchor_s, expense_rows=all_expenses))
         period_rows = period_chart.get('rows', [])
         chart_scale = period_chart.get('scale', {'ticks': [], 'max': 1.0})
-        expense_overview = _build_expense_overview(cur, store, period_type, anchor_s, expense_rows=all_expenses)
-        month_options = _month_options_for_scope(cur, store, selected_month)
+        expense_overview = measured('overview',lambda: _build_expense_overview(cur, store, period_type, anchor_s, expense_rows=all_expenses))
+        month_options = measured('months',lambda: _month_options_for_scope(cur, store, selected_month))
         sales_store = store if store != 'ALL' else (active_store or 'spinza')
-        sales_overview = _sales_month_overview(cur, sales_store, selected_month)
-        month_summaries = _cash_month_summaries(cur, store, expense_rows=all_expenses) if can_view_finance else []
+        sales_overview = measured('sales',lambda: _sales_month_overview(cur, sales_store, selected_month))
+        month_summaries = measured('history',lambda: _cash_month_summaries(cur, store, expense_rows=all_expenses) if can_view_finance else [])
 
     prev_anchor = _shift_anchor_date(period_type, anchor_day, -1).isoformat()
     next_anchor = _shift_anchor_date(period_type, anchor_day, 1).isoformat()
@@ -3707,7 +3731,7 @@ def gestionale_home(request: Request, period_type: str = 'month', anchor_date: s
         'previous': _scope_period_label(period_type, previous=True),
     }
 
-    return render(
+    response=render(
         "gestionale_home.html",
         user=user,
         brand=brand,
@@ -3735,6 +3759,9 @@ def gestionale_home(request: Request, period_type: str = 'month', anchor_date: s
         deleted_entries=deleted_entries,
         deleted_expenses=deleted_expenses,
     )
+    response.headers['Server-Timing']=', '.join(name+';dur='+format(duration,'.1f') for name,duration in timings)
+    return response
+
 
 
 
