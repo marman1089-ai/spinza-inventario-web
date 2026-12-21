@@ -15,6 +15,8 @@ class CloudTests(unittest.TestCase):
     sql=fixtures.ExpenseProgramTests.sql
     def setUp(self):
         fixtures.ExpenseProgramTests.setUp(self)
+        import httpx
+        self.client.base_url=httpx.URL('https://testserver')
         with db.connect() as conn:fic.schema(conn.cursor())
     def insert(self,key='fic:1:registered:10',data=None,source='registered'):
         data=data or remote();fields=fic.normalize(data,source)
@@ -62,6 +64,36 @@ class CloudTests(unittest.TestCase):
         for path in [fic.ROOT,fic.ROOT+'/originale?key=none',fic.ROOT+'/callback?code=x']:
             self.assertEqual(self.client.get(path).status_code,403)
         self.assertEqual(self.client.post(fic.ROOT+'/documento',data={}).status_code,403)
+    def test_oauth_survives_late_session_cookie_without_losing_browser_binding(self):
+        with patch.dict(os.environ,{'FIC_CLIENT_ID':'id','FIC_CLIENT_SECRET':'secret'}):
+            csrf=self.csrf()
+            stale_session=self.client.cookies.get('session',domain='testserver.local')
+            response=self.client.post(fic.ROOT+'/collega',data={'csrf':csrf},follow_redirects=False)
+            state=parse_qs(urlsplit(response.headers['location']).query)['state'][0]
+            cookie=response.headers['set-cookie']
+            for flag in ['__Host-fic_oauth=', 'HttpOnly', 'Secure', 'SameSite=lax', 'Max-Age=600', 'Path=/']:
+                self.assertIn(flag,cookie)
+            # Reproduce a late presence response restoring the pre-OAuth session.
+            for item in list(self.client.cookies.jar):
+                if item.name=='session':self.client.cookies.delete(item.name,domain=item.domain,path=item.path)
+            self.client.cookies.set('session',stale_session)
+            with patch.object(fic,'http',side_effect=[{'access_token':'access','refresh_token':'refresh'},{'data':{'companies':[]}}]) as network:
+                result=self.client.get(fic.ROOT+'/callback',params={'state':state,'code':'test'},follow_redirects=False)
+                self.assertEqual(result.status_code,303,result.text)
+                self.assertEqual(network.call_count,2)
+                self.assertIn('Max-Age=0',result.headers['set-cookie'])
+            self.assertIsNone(self.client.cookies.get(fic.OAUTH_COOKIE))
+            with patch.object(fic,'http') as network:
+                self.assertEqual(self.client.get(fic.ROOT+'/callback',params={'state':state,'code':'again'}).status_code,400)
+                network.assert_not_called()
+            # Starting elsewhere in the same admin account cannot complete this flow.
+            response=self.client.post(fic.ROOT+'/collega',data={'csrf':self.csrf()},follow_redirects=False)
+            state=parse_qs(urlsplit(response.headers['location']).query)['state'][0]
+            self.login()  # fresh browser session: no OAuth nonce
+            with patch.object(fic,'http') as network:
+                self.assertEqual(self.client.get(fic.ROOT+'/callback',params={'state':state,'code':'test'}).status_code,400)
+                network.assert_not_called()
+
     def test_paid_and_pending_documents_not_confused_missing_fields_and_currency(self):
         k=self.insert(source='pending',data=remote(payments_list=[dict(amount=100,paid_date='2026-11-05')]))
         self.assertEqual(fic.effective(self.row(k))['state'],'unknown')

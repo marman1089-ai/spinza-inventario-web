@@ -28,6 +28,7 @@ ROOT='/admin/fatture-in-cloud'
 API='https://api-v2.fattureincloud.it'
 CALLBACK='https://spinza-inventario-web.onrender.com'+ROOT+'/callback'
 SCOPES='received_documents:r'
+OAUTH_COOKIE='__Host-fic_oauth'
 STREAMS=(('registered','expense'),('registered','passive_credit_note'),('pending','agyo'),('pending','mail'),('pending','browser'))
 STATES={'unknown':'Da verificare','open':'Da pagare','partial':'Parzialmente pagata','paid':'Pagata'}
 _stop=threading.Event()
@@ -413,18 +414,28 @@ def install(app,site):
         request.session['fic_state']=state
         url=API+'/oauth/authorize?'+urlencode(dict(response_type='code',client_id=os.environ['FIC_CLIENT_ID'],redirect_uri=CALLBACK,
             scope=SCOPES,state=state,code_challenge=challenge,code_challenge_method='S256'))
-        return RedirectResponse(url,303,headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
+        response=RedirectResponse(url,303,headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
+        # A late presence/static response can overwrite Starlette's whole session
+        # cookie. Keep the browser-bound OAuth nonce in its own short-lived cookie.
+        response.set_cookie(OAUTH_COOKIE,state,max_age=600,secure=True,httponly=True,samesite='lax',path='/')
+        return response
 
     @app.get(ROOT+'/callback')
     def callback(request:Request,state:str='',code:str='',error:str=''):
         request.scope['query_string']=b''  # Authorization codes must not reach access logs/referrers.
-        user=admin(request);expected=request.session.pop('fic_state','')
+        user=admin(request)
+        legacy_state=request.session.pop('fic_state','')
+        expected=request.cookies.get(OAUTH_COOKIE) or legacy_state
         if not state or not expected or not hmac.compare_digest(state,expected):raise HTTPException(400,'Autorizzazione non valida o scaduta. Riparti da Collega.')
         with connect() as db:
             row=db.cursor().execute(f'DELETE FROM fic_oauth_states WHERE nonce={p()} AND user_id={p()} AND expires_at>{p()} RETURNING *',
                 (hashlib.sha256(state.encode()).hexdigest(),user['id'],time.time())).fetchone()
         if not row:raise HTTPException(400,'Autorizzazione già usata o scaduta. Riparti da Collega.')
-        if error or not code:return redirect('Autorizzazione annullata. Nessun documento importato.')
+        def finish(message):
+            response=redirect(message)
+            response.delete_cookie(OAUTH_COOKIE,path='/',secure=True,httponly=True,samesite='lax')
+            return response
+        if error or not code:return finish('Autorizzazione annullata. Nessun documento importato.')
         try:
             received=http('/oauth/token',payload=dict(grant_type='authorization_code',code=code,redirect_uri=CALLBACK,code_verifier=unseal(row['verifier']),**credentials()))
             if not received.get('access_token') or not received.get('refresh_token'):raise CloudError('Autorizzazione incompleta: riprova.')
@@ -444,8 +455,8 @@ def install(app,site):
                     cur.execute(f'''INSERT INTO fic_companies(id,name,vat,start_date) VALUES({p()},{p()},{p()},{p()}) ON CONFLICT(id)
                         DO UPDATE SET name=excluded.name,vat=excluded.vat,available=1''',
                         (company['id'],str(company.get('name') or 'Azienda'),str(company.get('vat_number') or ''),today().replace(day=1).isoformat()))
-        except CloudError as exc:return redirect(str(exc))
-        return redirect('Collegamento autorizzato. Scegli le aziende e la data da cui importare, poi attiva la sincronizzazione.')
+        except CloudError as exc:return finish(str(exc))
+        return finish('Collegamento autorizzato. Scegli le aziende e la data da cui importare, poi attiva la sincronizzazione.')
 
     @app.post(ROOT+'/azienda')
     async def company_config(request:Request):

@@ -17,6 +17,10 @@ Il server conserva i token cifrati con Fernet nel database persistente; la chiav
 con separazione di dominio dal segreto di sessione. Cambiare SESSION_SECRET richiede di
 ricollegare l'account. Il consenso OAuth usa state monouso nel database, scadenza e PKCE.
 Non vengono inviati token al browser né accettati callback senza sessione admin.
+Il nonce OAuth è mantenuto anche in un cookie dedicato Secure/HttpOnly/SameSite=Lax,
+con durata di 10 minuti: le risposte ritardate della presenza non possono cancellarlo.
+Il nonce resta vincolato all’admin, monouso e verificato nel database; il cookie è
+rimosso al ritorno del consenso. Le autorizzazioni già avviate vanno ripetute da Collega.
 
 ## Importazione e contabilità
 
