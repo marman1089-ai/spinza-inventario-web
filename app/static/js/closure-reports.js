@@ -5,7 +5,7 @@
   const out=document.getElementById('closing-total');
   let dirty=false;
   function update(){
-    let total=0,cash=0,valid=true,cashInput;
+    let total=0,cash=0,glovo=0,hasGlovo=false,valid=true,cashInput;
     form.querySelectorAll('[name=amount]').forEach(input=>{
       if(input.dataset?.channel==='Cash')cashInput=input;
       const value=input.value.trim().replace(',','.');
@@ -14,6 +14,7 @@
       const valueCents=Number(parts[0])*100+Number(((parts[1]||'')+'00').slice(0,2));
       total+=valueCents;
       if(input.dataset?.channel==='Cash')cash=valueCents;
+      if(input.dataset?.channel?.trim().toLowerCase()==='glovo'){glovo=valueCents;hasGlovo=true;}
     });
     let expenses=0,added=0,fundExpenses=0,expensesValid=true;
     form.querySelectorAll('.closing-expense-row').forEach(row=>{
@@ -54,6 +55,23 @@
     }
     total-=deduction;
     cash-=deduction;
+    const glovoCashInput=form.querySelector('[name=glovo_cash]');
+    const glovoIncluded=form.querySelector('[name=glovo_cash_in_cash]')?.checked;
+    let glovoCash=0;
+    if(glovoCashInput){
+      glovoCashInput.setCustomValidity('');
+      const raw=glovoCashInput.value.trim().replace(',','.')||'0';
+      if(!/^\d{1,9}(?:\.\d{1,2})?$/.test(raw)){glovoCashInput.setCustomValidity('Inserisci un importo valido.');valid=false;}
+      else{
+        const parts=raw.split('.');glovoCash=Number(parts[0])*100+Number(((parts[1]||'')+'00').slice(0,2));
+        if(glovoCash>glovo||glovoCash&&!hasGlovo){glovoCashInput.setCustomValidity('La quota in contanti non può superare il totale Glovo.');valid=false;}
+        else if(glovoIncluded&&cash+added<glovoCash){glovoCashInput.setCustomValidity('La quota già nel Cash supera il Cash al netto del fondo.');valid=false;}
+        else if(glovoIncluded)total-=glovoCash;
+        else cash+=glovoCash;
+      }
+      const online=document.getElementById('closing-glovo-online');if(online)online.textContent=valid?money(glovo-glovoCash):'Controlla gli importi';
+      const cashTotal=document.getElementById('closing-glovo-cash-total');if(cashTotal)cashTotal.textContent=valid?money(cash+added):'Controlla gli importi';
+    }
     if(fundMode&&(!fundMode.value||!fundValid))valid=false;
     document.getElementById('closing-fund-expenses').textContent=money(fundExpenses);
     document.getElementById('closing-fund-remaining').textContent=fundValid?(fundInput.value.trim()?money(fundInitial-fundExpenses):'Non indicato'):'Controlla il fondo iniziale';

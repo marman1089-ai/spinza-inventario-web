@@ -4,6 +4,7 @@ from datetime import date
 from fastapi import Request,HTTPException
 from fastapi.responses import Response
 from .db import connect,using_postgres
+from .closure_glovo_cash import metadata,is_glovo
 
 def period(mode,start,end,first_month,last_month):
     try:
@@ -52,15 +53,16 @@ def install(app,api):
         writer.writerow(['ID report','Data chiusura','Negozio','Inizio turno','Fine turno','Compilato da','Salvato il','Stato controllo']+
                         [('Contanti' if name=='Cash' else 'Canale: '+name)+' (EUR)' for name in channels]+
                         ['Totale incassi (EUR)','Totale spese (EUR)','Spese dal fondo (EUR)','Fondo iniziale (EUR)','Fondo residuo (EUR)',
-                         'Incassi netti (EUR)','Contanti attesi (EUR)','Contanti verificati (EUR)','Differenza contanti (EUR)','Dettaglio spese','Note','Note controllo contanti'])
+                         'Incassi netti (EUR)','Contanti attesi (EUR)','Contanti verificati (EUR)','Differenza contanti (EUR)','Dettaglio spese','Note','Note controllo contanti','Totale Glovo prima dello scorporo (EUR)','Glovo in contanti (EUR)'])
         for row in rows:
             amounts={line['name']:line['cents'] for line in row['lines']};expenses=json.loads(row['expenses_json'] or '[]')
             spent=sum(e['cents'] for e in expenses);fund_spent=sum(e['cents'] for e in expenses if e.get('mode')=='cash_fund')
             fund=row['initial_cents'];expected=amounts.get('Cash',0)+(fund or 0)-spent;counted=row['counted_cents']
             status='Da controllare' if row['review_id'] and not row['reviewed_at'] else 'Controllato' if row['reviewed_at'] else 'Pubblicato'
             detail=' | '.join(str(e['name'])+': '+money(e['cents'])+' EUR ('+{'cash_fund':'dal fondo','included':'compresa nell’incasso','add_to_cash':'sommata al Cash'}.get(e.get('mode'),'spesa')+')' for e in expenses)
+            quota,_=metadata(row['lines']);glovo=next((line['cents'] for line in row['lines'] if is_glovo(line['name'])),None)
             writer.writerow([row['id'],str(row['closure_date']),safe(api['STORES'].get(row['store'],row['store'])),row['start_time'] or '',row['end_time'] or '',safe(row['created_by']),str(row['created_at']),status]+
                             [money(amounts.get(name,0)) for name in channels]+[money(row['total_cents']),money(spent),money(fund_spent),money(fund),money(fund-fund_spent) if fund is not None else '',
-                            money(row['total_cents']-(spent-fund_spent)),money(expected),money(counted),money(counted-expected) if counted is not None else '',safe(detail),safe(row['notes']),safe(row['cash_notes'])])
+                            money(row['total_cents']-(spent-fund_spent)),money(expected),money(counted),money(counted-expected) if counted is not None else '',safe(detail),safe(row['notes']),safe(row['cash_notes']),money(glovo+quota) if glovo is not None else '',money(quota)])
         filename=f'report-chiusure-{store}-{first}-{last}.csv'
         return Response(('\ufeff'+out.getvalue()).encode('utf-8'),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':f'attachment; filename="{filename}"','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})

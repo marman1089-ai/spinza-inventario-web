@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Request, HTTPException
 from fastapi.responses import RedirectResponse
 from .closure_privacy import can_view_closure
+from .closure_glovo_cash import split as split_glovo_cash,metadata as glovo_cash_metadata,is_glovo
 from .db import connect, using_postgres
 
 
@@ -125,16 +126,21 @@ def install(app, api):
             ORDER BY COALESCE(s.start_time,''),r.id
         """,(store,day)).fetchall()
         previous={}
+        previous_glovo_cash=0
         for row in reports:
             expenses=json.loads(row['expense_json'] or '[]')
             added=sum(e['cents'] for e in expenses if e.get('mode')=='add_to_cash')
             current=json.loads(row['lines_json'])
             if not row['cumulative_json']:
+                previous_glovo_cash+=glovo_cash_metadata(current)[0]
                 for line in current:
                     value=line['cents']-(added if line['name']=='Cash' else 0)
                     previous[line['name']]=previous.get(line['name'],0)+value
                 continue
             cumulative=json.loads(row['cumulative_json'])
+            cumulative_glovo_cash=glovo_cash_metadata(cumulative)[0]
+            if cumulative_glovo_cash<previous_glovo_cash:
+                raise HTTPException(422,'La quota cumulativa Glovo in contanti è inferiore ai turni precedenti. Inserisci il totale dall’inizio della giornata anche nei turni successivi.')
             by_name={line['name']:line for line in cumulative}
             lines=[]
             for name in dict.fromkeys([line['name'] for line in cumulative]+list(previous)):
@@ -143,8 +149,11 @@ def install(app, api):
                 if difference<0:
                     raise HTTPException(422,f"Il totale cumulativo di {name} è inferiore ai turni precedenti. Controlla gli importi e l’ordine dei turni.")
                 line=dict(base,cents=difference+(added if name=='Cash' else 0))
+                if is_glovo(name) and ('glovo_cash_cents' in base or previous_glovo_cash):
+                    line['glovo_cash_cents']=cumulative_glovo_cash-previous_glovo_cash
                 lines.append(line)
             previous={line['name']:line['cents'] for line in cumulative}
+            previous_glovo_cash=cumulative_glovo_cash
             if lines!=current:
                 exported=cur.execute(f'SELECT 1 FROM closure_report_exports WHERE report_id={ph()}',(row['id'],)).fetchone()
                 if exported:
@@ -414,6 +423,8 @@ def install(app, api):
                 if 'cash_fund_mode' in form:
                     line['fund_mode']=fund_mode
                 line['cents']+=expense_total
+        glovo_cash=cents(str(form.get('glovo_cash','')).strip() or '0')
+        lines=split_glovo_cash(lines,glovo_cash,form.get('glovo_cash_in_cash')=='1')
         total=sum(r['cents'] for r in lines)
         return day,notes,lines,total,expenses,fund_initial
 
@@ -447,6 +458,12 @@ def install(app, api):
                     draft['amounts']={line['name']:line['cents'] for line in json.loads(cumulative['lines_json'])}
                 else:
                     draft['amounts']['Cash']-=sum(e['cents'] for e in draft['expenses'] if e.get('mode')=='add_to_cash')
+                original_lines=json.loads(cumulative['lines_json']) if cumulative else json.loads(row['lines_json'])
+                draft['glovo_cash'],draft['glovo_cash_in_cash']=glovo_cash_metadata(original_lines)
+                if draft['glovo_cash']:
+                    glovo_name=next(name for name in draft['amounts'] if is_glovo(name))
+                    draft['amounts'][glovo_name]+=draft['glovo_cash']
+                    if not draft['glovo_cash_in_cash']:draft['amounts']['Cash']-=draft['glovo_cash']
                 draft['channels']=list(dict.fromkeys(channels(cur,row['store'])+list(draft['amounts'])))
                 cash_line=next(line for line in json.loads(row['lines_json']) if line['name']=='Cash')
                 draft['fund_mode']=cash_line.get('fund_mode','excluded')
