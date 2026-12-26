@@ -29,6 +29,10 @@ def ensure_schema(cur):
     cur.execute('''CREATE TABLE IF NOT EXISTS cash_store_receipts (
         store TEXT NOT NULL, day TEXT NOT NULL, amount_cents BIGINT NOT NULL,
         counted_by TEXT NOT NULL, PRIMARY KEY(store,day))''')
+    cur.execute('''CREATE TABLE IF NOT EXISTS cash_collection_boundaries (
+        store TEXT NOT NULL,effective_day TEXT NOT NULL,start_day TEXT NOT NULL,
+        notes TEXT NOT NULL,created_by TEXT NOT NULL,created_at TEXT NOT NULL,
+        PRIMARY KEY(store,effective_day))''')
     cur.execute('''CREATE TABLE IF NOT EXISTS cash_other_income (
         token TEXT PRIMARY KEY, day TEXT NOT NULL, store TEXT NOT NULL, channel TEXT NOT NULL,
         amount_cents BIGINT NOT NULL CHECK(amount_cents>0), recorded_by TEXT NOT NULL, recorded_at TEXT NOT NULL)''')
@@ -377,15 +381,38 @@ def install(app, api):
             reports=cur.execute(f"""SELECT r.store,r.closure_date,r.created_by,r.lines_json,e.lines_json AS expenses_json
                 FROM closure_reports r LEFT JOIN closure_report_expenses e ON e.report_id=r.id
                 WHERE r.closure_date<{p()}""",(last.isoformat(),)).fetchall()
+            boundaries=cur.execute('SELECT * FROM cash_collection_boundaries').fetchall()
             extras=cur.execute(f'SELECT * FROM cash_other_income WHERE day>={p()} AND day<={p()} ORDER BY day DESC,recorded_at DESC,token',(first.isoformat(),last.isoformat())).fetchall()
-        windows=collection_windows(reports,records)
+        windows=collection_windows(reports,records,boundaries)
         history=sorted((row for row in windows.values() if first.isoformat()<=row['day']<=last.isoformat()),key=lambda row:(row['day'],row['store']),reverse=True)
         current={row['store']:row for row in history if row['day']==chosen.isoformat()}
         earlier=[row for row in records if str(row['day'])[:10]<chosen.isoformat()]
-        previews=collection_windows(reports,earlier+[dict(store=store,day=chosen.isoformat(),amount_cents=None,counted_by='') for store in ORDER])
+        previews=collection_windows(reports,earlier+[dict(store=store,day=chosen.isoformat(),amount_cents=None,counted_by='') for store in ORDER],boundaries)
         periods={store:previews[(store,chosen.isoformat())] for store in ORDER}
         return show(request,user,'receipts',day=chosen.isoformat(),previous=previous,current=current,
                     declared={store:periods[store]['declared'] for store in ORDER},periods=periods,history=history,other_income=extras,other_submission=secrets.token_urlsafe(32))
+
+    @app.post(root+'/incassi/periodo')
+    async def save_collection_period(request: Request):
+        user,form=await read_form(request)
+        store=str(form.get('store',''))
+        day=selected_day(form.get('day')).isoformat()
+        start=selected_day(form.get('start_day')).isoformat()
+        notes=' '.join(str(form.get('notes','')).split())
+        if store not in ORDER or start>=day or not notes or len(notes)>500:
+            raise HTTPException(422,'Indica negozio, primo giorno ancora da ritirare precedente al conteggio e motivo.')
+        from .store_selection import selected
+        allowed=selected(request)
+        if allowed and store not in allowed:raise HTTPException(403,'Negozio non selezionato.')
+        with connect() as conn:
+            cur=conn.cursor()
+            if cur.execute(f'SELECT 1 FROM cash_store_receipts WHERE store={p()} AND day>={p()}',(store,day)).fetchone():
+                raise HTTPException(409,'Esiste già un conteggio da questa data: correggi prima il conteggio registrato.')
+            cur.execute(f'''INSERT INTO cash_collection_boundaries(store,effective_day,start_day,notes,created_by,created_at)
+                VALUES({','.join([p()]*6)}) ON CONFLICT(store,effective_day) DO UPDATE SET
+                start_day=excluded.start_day,notes=excluded.notes,created_by=excluded.created_by,created_at=excluded.created_at''',
+                (store,day,start,notes,user['username'],now()))
+        return RedirectResponse(root+'/incassi?'+urlencode(dict(day=day)),303)
 
     @app.post(root+'/incassi')
     async def save_receipts(request: Request):

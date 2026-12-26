@@ -85,8 +85,9 @@ def install(app, api):
                 LEFT JOIN document_details t ON t.kind='chiusure' AND t.doc_id=d.doc_id
                 WHERE r.closure_date BETWEEN {p()} AND {p()}{extra}''',(lo,hi,*args)).fetchall()
             all_receipts=cur.execute(f'SELECT r.* FROM cash_store_receipts r WHERE 1=1{extra}',args).fetchall()
+            boundaries=cur.execute('SELECT * FROM cash_collection_boundaries').fetchall()
             receipts=[r for r in all_receipts if lo<=str(r['day'])[:10]<=hi]
-        windows=collection_windows(reports,all_receipts)
+        windows=collection_windows(reports,all_receipts,boundaries)
         rows = comparisons([r for r in reports if start<=str(r['closure_date'])[:10]<=end],documents,receipts,windows)
         return api['render']('reconciliation.html', request=request,user=user,brand=scope, stores=api['STORES'],store=store,start=start,end=end,rows=rows,
                              counts={s:sum(r['status']==s for r in rows) for s in ('Coincide','Differenze','Da completare')})

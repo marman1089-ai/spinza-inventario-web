@@ -56,6 +56,14 @@
 <button class="btn">Salva incassi del {{ day }}</button>
 </form>
 </section>
+<details class="card"><summary>Correggi il periodo ancora da ritirare</summary>
+<p class="muted">Usa questa correzione solo se gli incassi precedenti sono già stati ritirati. Non registra nuovi incassi e non cambia i bilanci cash o i report. I nuovi report continuano ad accumularsi fino al prossimo conteggio.</p>
+<form class="ct-form" method="post" action="{{ root }}/incassi/periodo">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="day" value="{{ day }}">
+<label>Negozio<select name="store" required>{% for store in stores_order %}<option value="{{ store }}">{{ labels[store] }}</option>{% endfor %}</select></label>
+<label>Primo giorno ancora da ritirare<input type="date" name="start_day" max="{{ previous }}" required></label>
+<label>Motivo della correzione<input name="notes" maxlength="500" required></label>
+<button class="btn2">Aggiorna periodo atteso</button></form></details>
 <section class="card" id="altre-entrate">
 <h2>Altre entrate in contanti</h2>
 <p class="muted">Entrate indipendenti dai negozi, attribuite direttamente all’azienda: aumentano il saldo cash, senza modificare gli incassi delle vendite o il confronto con le chiusure. Non includerli anche nel contante contato degli incassi.</p>

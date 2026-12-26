@@ -87,3 +87,31 @@ class CashCollectionPageTests(unittest.TestCase):
         self.assertIn('Conteggio 2026-11-22',page.text)
         self.assertIn('report dal 2026-11-20 al 2026-11-21',page.text)
         self.assertIn('Apri il totale del conteggio',page.text)
+
+class CollectionBoundaryTests(unittest.TestCase):
+    def test_corrected_start_preserves_history_and_resumes_after_next_count(self):
+        reports=[report('2026-12-21',3650),report('2026-12-22',4800),report('2026-12-24',18180),report('2026-12-25',14000),report('2026-12-26',1000)]
+        boundary=dict(store='spinza',effective_day='2026-12-26',start_day='2026-12-23')
+        counts=[receipt('2026-12-22',3650),receipt('2026-12-26',32180),receipt('2026-12-27',1000)]
+        rows=collection_windows(reports,counts,[boundary])
+        self.assertEqual(rows['spinza','2026-12-22']['declared'],3650)
+        self.assertEqual(rows['spinza','2026-12-26']['declared'],32180)
+        self.assertEqual(rows['spinza','2026-12-26']['report_start'],'2026-12-23')
+        self.assertEqual(rows['spinza','2026-12-27']['declared'],1000)
+        self.assertEqual(rows['spinza','2026-12-27']['report_start'],'2026-12-26')
+
+class CollectionBoundaryPageTests(CashCollectionPageTests):
+    def test_admin_correction_changes_preview_without_recording_money(self):
+        self.add_report('2026-11-20',1000);self.add_report('2026-11-21',2000)
+        page=self.client.get('/contanti-nei-negozi/incassi?day=2026-11-22')
+        csrf=re.search(r'name="csrf" value="([^"]+)"',page.text)[1]
+        response=self.client.post('/contanti-nei-negozi/incassi/periodo',data=dict(csrf=csrf,day='2026-11-22',store='spinza',start_day='2026-11-21',notes='Ritiri precedenti già effettuati'),follow_redirects=False)
+        self.assertEqual(response.status_code,303)
+        page=self.client.get(response.headers['location'])
+        self.assertIn('20,00 €',page.text)
+        self.assertIn('Report dal 2026-11-21 al 2026-11-21',page.text)
+        self.assertEqual(len(self.sql('SELECT * FROM cash_store_receipts')),0)
+        self.assertEqual(len(self.sql('SELECT * FROM cash_collection_boundaries')),1)
+        self.assertEqual(self.client.post('/contanti-nei-negozi/incassi/periodo',data=dict(csrf='wrong')).status_code,403)
+        self.add_count('2026-11-22',2000)
+        self.assertEqual(self.client.post('/contanti-nei-negozi/incassi/periodo',data=dict(csrf=csrf,day='2026-11-22',store='spinza',start_day='2026-11-20',notes='Test')).status_code,409)

@@ -5,7 +5,7 @@ from collections import defaultdict
 from datetime import date,timedelta
 
 
-def collection_windows(reports,receipts):
+def collection_windows(reports,receipts,boundaries=()):
     daily=defaultdict(lambda:defaultdict(lambda:dict(cash=0,spent=0,authors=set())))
     for report in reports:
         lines=json.loads(report['lines_json'])
@@ -17,12 +17,18 @@ def collection_windows(reports,receipts):
         if report.get('created_by'):row['authors'].add(report['created_by'])
     counts=defaultdict(dict)
     for receipt in receipts:counts[receipt['store']][str(receipt['day'])[:10]]=dict(receipt)
+    corrections=defaultdict(list)
+    for boundary in boundaries:corrections[boundary["store"]].append(dict(boundary))
     result={}
     for store,store_counts in counts.items():
         dates=sorted(daily[store]);previous=None
         for day,receipt in sorted(store_counts.items()):
             end=(date.fromisoformat(day)-timedelta(days=1)).isoformat()
             start=previous or (dates[0] if dates and dates[0]<=end else end)
+            applicable=[b for b in corrections[store] if str(b["effective_day"])<=day]
+            if applicable:
+                boundary=max(applicable,key=lambda b:str(b["effective_day"]))
+                start=max(start,str(boundary["start_day"]))
             first,last=bisect_left(dates,start),bisect_left(dates,day)
             covered=dates[first:last]
             cash=sum(daily[store][d]['cash'] for d in covered)
