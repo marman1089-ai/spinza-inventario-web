@@ -89,14 +89,16 @@ def make_pdf(sections,summary,months,first,last,status):
                 for row in rows:
                     if y+22>788:new_page(title+' · '+label);heading()
                     m=next(m for m in row['metrics'] if m['key']==key)
-                    d=None if m['difference'] is None else -m['difference']
+                    d=m.get('raw_difference') if m['difference'] is None else -m['difference']
                     dt=row['day'][8:]+'/'+row['day'][5:7]+' / '+row['till_day'][8:]+'/'+row['till_day'][5:7]
                     text(36,y,dt+(' *' if not row['balanced'] else ''),9)
                     right(314,y,euros(m['actual']));right(432,y,euros(m['reported']))
                     right(559,y,euros(d,True),9,True,NEG if (d or 0)<0 else POS)
                     page.draw_line((36,y+6),(559,y+6),color=LINE,width=.4);y+=22
                 y+=17
-            note('* Giornata esclusa dal totale: POS o contanti assenti su uno dei due lati, o coppia non univoca.')
+            note('* Giornata esclusa dal totale: dati incompleti, coppia non univoca o rettifiche da verificare.')
+            if any(row.get('payment_issue') for row in rows):
+                note('Differenze delle giornate con rettifiche: provvisorie, sui pagamenti lordi prima di attribuire annulli e resi.')
             for row in rows:
                 if not row['balanced']:
                     desc='; '.join(row['issues']) or row['status']

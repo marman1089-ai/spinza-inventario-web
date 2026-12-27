@@ -196,3 +196,28 @@ class MultiStoreTests(unittest.TestCase):
         self.assertEqual(self.client.get('/gestionale/verifica-chiusure?store=ALL').status_code,200)
         for query in ['?store_selection=1','?store=spinza&store=invalid','?store=ALL&store=invalid']:
             self.assertEqual(self.client.get('/gestionale/verifica-chiusure'+query).status_code,422)
+
+
+class UnallocatedAnnulmentTests(unittest.TestCase):
+    compare=VerificationMathTests.compare
+    def test_raw_comparison_visible_but_excluded_from_final_balance(self):
+        from app.closure_verification import presentation
+        from app.closure_verification_pdf import make_pdf
+        import fitz
+        d=doc(cash=30,card=553.5,uncollected=420.6)
+        details=json.loads(d['details_json']);details.update(tickets=None,gross_sales=1004.1,fiscal_net=939.1,voided_sales=65,returns=0)
+        d['details_json']=json.dumps(details)
+        sections=self.compare([report(cash=9400,pos=49350,glovo=39560,deliveroo=0)],[d])
+        row=sections[0]['rows'][0]
+        self.assertEqual(row['status'],'Da completare')
+        self.assertEqual([m['raw_difference'] for m in row['metrics']],[-6400,6000,2500])
+        self.assertTrue(all(m['difference'] is None for m in row['metrics']))
+        summary,months=presentation(sections)
+        self.assertEqual(summary['complete'],0)
+        self.assertEqual(summary['net']['difference'],0)
+        self.assertFalse(row['balanced'])
+        data=make_pdf(sections,summary,months,date(2026,11,20),date(2026,11,20),'tutti')
+        with fitz.open(stream=data,filetype='pdf') as pdf:
+            text=''.join(page.get_text() for page in pdf)
+        self.assertIn('+60,00 EUR',text)
+        self.assertIn('provvisorie',text)

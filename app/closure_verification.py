@@ -86,7 +86,8 @@ def daily_comparisons(reports, documents, first, last, stores):
                 actual=0 if closed else cents(details.get(key));value=reported.get(key)
                 required=True
                 difference=value-actual if value is not None and actual is not None and not payment_issue else None
-                metric=dict(key=key,label=LABELS[key],reported=value,actual=actual,difference=difference,required=required)
+                raw_difference=actual-value if payment_issue and value is not None and actual is not None else None
+                metric=dict(key=key,label=LABELS[key],reported=value,actual=actual,difference=difference,raw_difference=raw_difference,required=required)
                 metrics.append(metric)
                 if rs and value is None and not closed:issues.append(f'{LABELS[key]} non indicati nel report')
                 if len(docs)==1 and docs[0].get('digital_id') is not None and required and actual is None:issues.append(f'{LABELS[key]} non leggibili nella scheda digitale')
@@ -98,7 +99,8 @@ def daily_comparisons(reports, documents, first, last, stores):
             elif issues:status='Da completare'
             else:status='Coincide'
             rows.append(dict(day=ds,till_day=(day+timedelta(days=1)).isoformat(),store=store,reports=rs,documents=docs,
-                             metrics=metrics,issues=issues,status=status,closed=closed,payment_issue=payment_issue,missing=missing,excess=excess,
+                             metrics=metrics,issues=issues,status=status,closed=closed,payment_issue=payment_issue,
+                             adjustments=dict(gross=cents(details.get('gross_sales')),net=cents(details.get('fiscal_net')),voids=cents(details.get('voided_sales')),returns=cents(details.get('returns'))),missing=missing,excess=excess,
                              report_url='/report-chiusura?'+urlencode(dict(store=store,day=ds))))
             day-=timedelta(days=1)
         counts={s:sum(r['status']==s for r in rows) for s in ('Coincide','Chiuso','Differenze','Da completare','Nessun dato')}
