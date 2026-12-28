@@ -32,6 +32,7 @@ def parse(data):
         vat=value(supplier,'IdFiscaleIVA/IdPaese')+value(supplier,'IdFiscaleIVA/IdCodice')
         result['entity']=dict(name=name,vat_number=vat)
     result['payments_list']=[dict(amount=value(item,'ImportoPagamento') or None,due_date=value(item,'DataScadenzaPagamento')) for item in body.findall('DatiPagamento/DettaglioPagamento')]
+    result['payment_details']=[dict(amount=value(item,'ImportoPagamento'),due=value(item,'DataScadenzaPagamento'),iban=value(item,'IBAN'),beneficiary=value(item,'Beneficiario'),method=value(item,'ModalitaPagamento'),bank=value(item,'IstitutoFinanziario')) for item in body.findall('DatiPagamento/DettaglioPagamento')]
     result['items_list']=[dict(name=value(item,'Descrizione'),qty=value(item,'Quantita') or None,net_price=value(item,'PrezzoUnitario') or None) for item in body.findall('DatiBeniServizi/DettaglioLinee')[:300]]
     return result
 

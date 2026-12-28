@@ -149,6 +149,7 @@ def normalize(remote,source):
     result['payload']=dump(dict(payments=payments,type=remote.get('document_type') or remote.get('type') or '',
         description=str(remote.get('description') or remote.get('subject') or '')[:2000],
         category=str(remote.get('category') or 'Fatture fornitori')[:150],
+        payment_details=[{k:str(item.get(k) or '')[:200] for k in ('amount','due','iban','beneficiary','method','bank')} for item in (remote.get('payment_details') or [])[:50]],
         items=[dict(name=str(i.get('name') or '')[:300],qty=i.get('qty'),net_price=i.get('net_price')) for i in (remote.get('items_list') or [])[:300]]))
     return result
 
@@ -216,6 +217,7 @@ def sync_company(company_id):
             else:raise CloudError('Importazione parziale: oltre 5.000 documenti per tipo. Riduci il periodo e aggiorna.')
         with connect() as db:
             db.cursor().execute(f'UPDATE fic_companies SET last_sync={p()},error={p()} WHERE id={p()} AND lease={p()}',(now(),'',company_id,lease))
+        reconcile_local('Sincronizzazione automatica')
         return True
     except Exception as exc:
         message=str(exc) if isinstance(exc,CloudError) else str(exc.detail) if isinstance(exc,HTTPException) else 'Aggiornamento non completato: dati già importati conservati. Riprova più tardi.'
@@ -338,6 +340,15 @@ def archive_rows(cur, include_review=True):
     return rows
 
 
+def reconcile_local(username='Sincronizzazione automatica'):
+    from .expense_archive import collect
+    from .fatture_cloud_matching import reconcile
+    with connect() as db:
+        cur=db.cursor()
+        if not using_postgres():cur.execute('BEGIN IMMEDIATE')
+        return reconcile(cur,collect(cur,include_cloud=False),username)
+
+
 def sync_due():
     with connect() as db:
         cur=db.cursor()
@@ -374,7 +385,7 @@ def install(app,site):
     def shutdown():_stop.set()
 
     @app.get(ROOT)
-    def index(request:Request,tab:str='all',company:int=0,store:str='',start:str='',end:str='',q:str='',page:int=1,document:str='',message:str=''):
+    def index(request:Request,tab:str='open',company:int=0,store:str='',start:str='',end:str='',q:str='',page:int=1,document:str='',message:str=''):
         user=admin(request)
         store=store or request.session.get('active_store') or 'ALL'
         if tab not in ('all','review','open','paid','overdue','week','duplicates','ignored'):raise HTTPException(422,'Filtro non valido.')
@@ -391,18 +402,20 @@ def install(app,site):
             # Local metadata only. Opening a page never causes API/photo calls.
             docs=[dict(r) for r in cur.execute('SELECT * FROM fic_documents ORDER BY doc_date DESC,key').fetchall()]
             old=expenses(cur) if docs else []
+            from .fatture_cloud_matching import payment_aliases
+            aliases=payment_aliases(cur)
         names={r['id']:r['name'] for r in companies};rows=[]
         match_index=CandidateIndex(old,docs)
-        expense_keys={r['key'] for r in old};confirmed_keys={d['key'] for d in docs if d['review']=='confirmed'}
-        for row in docs:
-            row['company']=names.get(row['company_id'],'Azienda');row.update(effective(row))
+        from .fatture_cloud_matching import resolve
+        resolved=resolve(docs,old,aliases)
+        for row in resolved:
+            row['company']=names.get(row['company_id'],'Azienda')
             row['company_stores']=company_stores.get(row['company_id'],[])
             row['store_label']=site['STORES'].get(row['store']) or (' · '.join(site['STORES'][key] for key in row['company_stores'] if key in site['STORES']) if row['company_stores'] else 'Negozio da assegnare')
             row['duplicates']=match_index.matches(row) if row['review'] not in ('ignored','linked') else []
             row['overdue']=bool(row['remaining'] and row['due'] and row['due']<today().isoformat() and row['state'] in ('open','partial'))
             row['week']=bool(row['remaining'] and row['due'] and today().isoformat()<=row['due']<=(today()+timedelta(days=7)).isoformat() and row['state'] in ('open','partial'))
-            row['broken_link']=bool(row['target_key']) and row['target_key'] not in expense_keys and row['target_key'] not in confirmed_keys
-            row['needs_review']=row['review']=='review' or row['state']=='unknown' or not row['store'] or row['broken_link']
+            row['needs_review']=row['state']=='unknown' or row['broken_link'] or (row['review']!='linked' and (row['review']=='review' or not row['store']))
             if company and row['company_id']!=company:continue
             from .store_selection import selected as display_stores
             chosen_stores=display_stores(request)
@@ -414,28 +427,40 @@ def install(app,site):
             if end and (not row['doc_date'] or row['doc_date']>end):continue
             if q.casefold() not in (' '.join([row['supplier'],row['number'],row['company'],row['payload']['description']])).casefold():continue
             rows.append(row)
-        active=[r for r in rows if r['review'] not in ('ignored','linked')]
-        summary=dict(review=sum(r['needs_review'] for r in rows if r['review']!='ignored' and (r['review']!='linked' or r['broken_link'])),duplicates=sum(bool(r['duplicates']) for r in active),
-            pending=sum(r['remaining'] or 0 for r in active if r['review']=='confirmed' and r['state'] in ('open','partial')),
-            overdue=sum(r['remaining'] or 0 for r in active if r['review']=='confirmed' and r['overdue']),
-            week=sum(r['remaining'] or 0 for r in active if r['review']=='confirmed' and r['week']))
-        filters={'all':lambda r:r['review']!='ignored','review':lambda r:r['needs_review'] and r['review']!='ignored' and (r['review']!='linked' or r['broken_link']),
-            'open':lambda r:r['state'] in ('open','partial') and r['review'] not in ('ignored','linked'),
-            'paid':lambda r:r['state']=='paid' and r['review'] not in ('ignored','linked'),
-            'overdue':lambda r:r['overdue'] and r['review'] not in ('ignored','linked'),
-            'week':lambda r:r['week'] and r['review'] not in ('ignored','linked'),
-            'duplicates':lambda r:bool(r['duplicates']) and r['review'] not in ('ignored','linked'),
+        active=[r for r in rows if r['review']!='ignored' and not r['duplicate_of']]
+        summary=dict(review=sum(r['needs_review'] for r in active),duplicates=sum(bool(r['duplicates']) for r in active),
+            paid=sum(r['paid_cents'] for r in active if r['state']=='paid' and not r['broken_link']),
+            paid_count=sum(r['state']=='paid' and not r['broken_link'] for r in active),
+            pending=sum(r['remaining'] or 0 for r in active if r['state'] in ('open','partial')),
+            unknown=sum(r['state']=='unknown' for r in active),
+            overdue=sum(r['remaining'] or 0 for r in active if r['overdue']),
+            week=sum(r['remaining'] or 0 for r in active if r['week']))
+        filters={'all':lambda r:r['review']!='ignored' and not r['duplicate_of'],
+            'review':lambda r:r['needs_review'] and r['review']!='ignored' and not r['duplicate_of'],
+            'open':lambda r:r['state']!='paid' and r['review']!='ignored' and not r['duplicate_of'],
+            'paid':lambda r:r['state']=='paid' and r['review']!='ignored' and not r['broken_link'] and not r['duplicate_of'],
+            'overdue':lambda r:r['overdue'] and r['review']!='ignored' and not r['duplicate_of'],
+            'week':lambda r:r['week'] and r['review']!='ignored' and not r['duplicate_of'],
+            'duplicates':lambda r:(bool(r['duplicates']) or bool(r['duplicate_of'])) and r['review']!='ignored',
             'ignored':lambda r:r['review']=='ignored'}
         rows=[r for r in rows if filters[tab](r)]
+        if tab in ('open','overdue','week'):rows.sort(key=lambda r:(r['due'] or '9999-12-31',r['doc_date'],r['key']))
         count=len(rows);page=max(1,page)
-        selected=next((r for r in docs if r['key']==document),None)
+        selected=next((r for r in resolved if r['key']==document),None)
         if selected:
-            selected['company']=names.get(selected['company_id'],'Azienda');selected.update(effective(selected));selected['duplicates']=match_index.matches(selected)
+            selected['company']=names.get(selected['company_id'],'Azienda')
+            selected['duplicates']=match_index.matches(selected) if selected['review'] not in ('linked','ignored') else []
         return site['render']('fatture_cloud.html',request=request,user=user,root=ROOT,connected=connection,configured=configured(),
             readiness=readiness(),companies=companies,rows=rows[(page-1)*25:page*25],count=count,page=page,tab=tab,company=company,store=store,
             start=start,end=end,q=q,summary=summary,selected=selected,syncing=any(c['enabled'] and (c['lease_until']>time.time() or not c['next_sync']) for c in companies),csrf=csrf(request),stores=site['STORES'],message=message,today=today().isoformat(),
             page_url=lambda **kw:ROOT+'?'+urlencode(dict(tab=tab,company=company,store=store,start=start,end=end,q=q)|kw),
-            tabs=[('all','Tutte'),('review','Da verificare'),('open','Da pagare'),('paid','Pagate'),('overdue','Scadute'),('week','Entro 7 giorni'),('duplicates','Duplicati'),('ignored','Escluse')])
+            tabs=[('open','Da pagare'),('paid','Già pagate'),('overdue','Scadute'),('week','Entro 7 giorni'),('review','Da verificare'),('all','Tutte'),('duplicates','Corrispondenze'),('ignored','Escluse')])
+
+    @app.post(ROOT+'/riconcilia')
+    async def reconcile_invoices(request:Request):
+        user=admin(request);form=await request.form();check(request,form)
+        changes=await run_in_threadpool(reconcile_local,user['username'])
+        return redirect(str(len(changes))+' fatture collegate a voci già presenti ('+str(sum(r['status']=='paid' for r in changes))+' a pagamenti già eseguiti). Nessun nuovo pagamento registrato.')
 
     @app.get(ROOT+'/cerca-spese')
     def search_expenses(request:Request,q:str='',page:int=1):
@@ -574,12 +599,24 @@ def install(app,site):
                     if target is None:
                         target=cur.execute(f"SELECT * FROM fic_documents WHERE key={p()} AND review='confirmed' AND target_key='' AND company_id={p()}",(key,row['company_id'])).fetchone()
                     if not target or key==row['key']:raise HTTPException(422,'Conferma prima il documento principale o scegli una spesa già presente, aperta o pagata.')
+                    target_amount=target.get('amount') if isinstance(target,dict) and 'amount' in target else target['amount_cents']
+                    if row['currency']!='EUR' or row['amount_cents'] is None or target_amount!=row['amount_cents']:raise HTTPException(422,'Gli importi non coincidono: verifica prima il pagamento, senza segnare saldata una fattura diversa.')
                     row['target_key']=key;row['review']='linked';row['store']=target['store']
-                elif action=='paid':
+                elif action in ('paid','settle'):
+                    if row['review'] in ('linked','ignored'):raise HTTPException(409,'Il pagamento è gestito dalla spesa collegata: apri quella voce, senza duplicarlo.')
+                    if action=='settle':
+                        store=str(form.get('store') or row['store'])
+                        if store not in site['STORES'] or not row['doc_date']:raise HTTPException(422,'Indica il negozio e verifica la data fattura.')
+                        row['store']=store
+                        all_docs=[dict(r) for r in cur.execute('SELECT * FROM fic_documents').fetchall()]
+                        if any(d['key']!=row['key'] and d['review']=='confirmed' and strong_id(row) and strong_id(d)==strong_id(row) for d in all_docs):raise HTTPException(422,'Esiste già la stessa fattura confermata: collegala, senza registrare un altro pagamento.')
+                        if (candidates(row,expenses(cur),all_docs) or not row['number']) and form.get('duplicates_checked')!='1':raise HTTPException(422,'Controlla le corrispondenze e conferma che il pagamento non sia già registrato.')
+                        if str(form.get('method')) not in ('Bonifico','Addebito bancario','Carta','Altro · già registrato'):raise HTTPException(422,'Scegli il metodo effettivo di pagamento.')
                     e=effective(row);paid=day(form.get('paid_date'));amount=cents(str(form.get('amount','')).replace(',','.'))
                     if not paid or paid>today().isoformat() or amount is None or amount<=0 or e['remaining'] is None or amount>e['remaining']:raise HTTPException(422,'Inserisci importo reale positivo entro il residuo e data del pagamento già effettuato.')
                     local=load(row['local_payments'],[]);local.append(dict(amount=amount,paid=paid,status='paid',due='',method=str(form.get('method') or 'Non indicato')[:100],username=user['username']))
                     row['local_payments']=dump(local)
+                    if action=='settle':row['review']='confirmed';row['declared_open']=1
                 elif action=='undo_payment':
                     local=load(row['local_payments'],[])
                     try:index=int(form.get('payment_index',''))
@@ -595,7 +632,25 @@ def install(app,site):
                     (secrets.token_urlsafe(24),row['key'],user['username'],action,dump(before),dump(row),now()))
                 return row['key']
         key=await run_in_threadpool(save)
-        return RedirectResponse(ROOT+'?'+urlencode(dict(document=key,message='Modifica salvata. Nessun pagamento bancario eseguito.')),303)
+        message='Pagamento registrato: la fattura saldata è in Già pagate; l’eventuale residuo resta Da pagare.' if form.get('action')=='settle' else 'Modifica salvata. Nessun pagamento bancario eseguito.'
+        return RedirectResponse(ROOT+'?'+urlencode(dict(document=key,message=message)),303)
+
+    @app.get(ROOT+'/dati-pagamento')
+    def payment_details(request:Request,key:str):
+        admin(request)
+        with connect() as db:row=db.cursor().execute(f'SELECT * FROM fic_documents WHERE key={p()}',(key,)).fetchone()
+        if not row:raise HTTPException(404,'Documento non trovato.')
+        payload=load(row['payload'],{});details=payload.get('payment_details') or []
+        if not details:
+            path=f'/c/{row["company_id"]}/received_documents'+('/pending' if row['source']=='pending' else '')+'/'+str(row['remote_id'])
+            try:
+                remote=api(path+'?fieldset=detailed').get('data') or {}
+                from .fatture_cloud_xml import retrieve
+                parsed=retrieve(str(remote.get('attachment_url') or '')) or {}
+                details=parsed.get('payment_details') or []
+            except CloudError as exc:raise HTTPException(502,str(exc))
+        return JSONResponse({'supplier':row['supplier'],'reference':'Saldo fattura '+row['number']+' del '+row['doc_date'],
+            'details':[{k:str(item.get(k) or '')[:200] for k in ('amount','due','iban','beneficiary','method','bank')} for item in details[:50]]},headers={'Cache-Control':'private, no-store'})
 
     @app.get(ROOT+'/pdf')
     def readable_pdf(request:Request,key:str):
