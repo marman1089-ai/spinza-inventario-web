@@ -201,7 +201,7 @@ def install(app,api):
             method,path=paths[kind]
             if kind=='selection':payload['selected']=payload.get('selected')=='1'
             if kind in ('payment_pay','fixed_pay') or (kind=='variable_order' and payload.get('payment_status')=='paid'):
-                if payload.get('payment_method') not in ('Bonifico','Carta','Contanti'):raise ValueError('Scegli il metodo di pagamento.')
+                if payload.get('payment_method') not in ('Bonifico','Carta','Contanti','Addebito bancario'):raise ValueError('Scegli il metodo di pagamento.')
             if kind in ('payment_schedule','payment_unschedule') and sid:payload['__scope_store_id']=sid
             if kind=='fixed_pay':payload['__expected_due']=payload.pop('expected_due','')
             payload['__native_action_token']=token

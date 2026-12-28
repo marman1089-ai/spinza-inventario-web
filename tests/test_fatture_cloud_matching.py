@@ -139,3 +139,15 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(rows[0]['state'],'unknown')
         self.assertEqual(rows[0]['paid_cents'],0)
         self.assertEqual(rows[0]['remaining'],10000)
+
+    def test_native_direct_debit_is_paid_without_cash_movement(self):
+        import test_expense_program as program_fixture
+        from app import expense_program as program
+        case=program_fixture.ExpenseProgramTests();case.setUp();case.import_data()
+        response=program.execute('POST','/api/payments/1/pay',dict(actual_amount='123.45',paid_date='2026-11-25',payment_method='Addebito bancario',__native_action_token='fic-direct-debit'),dict(username='testadmin',id=1))
+        self.assertEqual(response.status_code,200)
+        postings=case.sql('SELECT * FROM expense_program_postings')
+        self.assertEqual(len(postings),1)
+        self.assertEqual(postings[0]['method'],'Addebito bancario')
+        self.assertEqual(postings[0]['cash_token'],'')
+        self.assertEqual(len(case.sql('SELECT * FROM cash_company_spending')),0)

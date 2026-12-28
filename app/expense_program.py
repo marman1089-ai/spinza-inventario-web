@@ -150,7 +150,7 @@ def sync_payments(cur,before,after,method,user):
         link=cur.execute(f'SELECT * FROM expense_program_postings WHERE source_key={p()}',(key,)).fetchone()
         if not link:
             continue
-        if method not in ('Bonifico','Carta','Contanti'):raise HTTPException(422,'Scegli come è stata pagata la spesa.')
+        if method not in ('Bonifico','Carta','Contanti','Addebito bancario'):raise HTTPException(422,'Scegli come è stata pagata la spesa.')
         row=after[key];store=STORE_MAP[row['store_id']];day=str(row['paid_at'])[:10]
         date.fromisoformat(day)
         value=int(row['amount_cents']);description=row['description']
@@ -168,7 +168,7 @@ def sync_payments(cur,before,after,method,user):
     for key in changed:
         if not cur.execute(f'SELECT source_key FROM expense_program_postings WHERE source_key={p()}',(key,)).fetchone():new_keys.add(key)
     for key in new_keys:
-        if method not in ('Bonifico','Carta','Contanti'):raise HTTPException(422,'Scegli come è stata pagata la spesa.')
+        if method not in ('Bonifico','Carta','Contanti','Addebito bancario'):raise HTTPException(422,'Scegli come è stata pagata la spesa.')
         row=after[key];store=STORE_MAP.get(row['store_id'])
         if not store:raise HTTPException(422,'Negozio non collegato al gestionale.')
         day=str(row.get('paid_at') or row.get('purchase_date') or '')[:10]
