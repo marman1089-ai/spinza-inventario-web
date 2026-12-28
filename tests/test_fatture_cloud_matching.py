@@ -46,6 +46,7 @@ class MatchingTests(unittest.TestCase):
         with db.connect() as conn:self.assertEqual(reconcile(conn.cursor(),[expense()]),[])
     def test_short_reference_needs_explicit_invoice_label_and_supplier_brand(self):
         self.assertFalse(invoice_reference('12','Saldo 12/11/2026'))
+        self.assertFalse(invoice_reference('12','Fornitore Uno fattura 12/11/2026'))
         self.assertFalse(invoice_reference('INV-10','INV-100'))
         self.assertTrue(invoice_reference('12','MARR fattura n. 12'))
         self.assertTrue(same_supplier('MARR SPA','MARR fattura BD12345'))

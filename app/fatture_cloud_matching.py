@@ -19,7 +19,7 @@ def invoice_reference(number, description):
     if not parts:return False
     pattern=r'(?<![A-Za-z0-9])'+r'[\W_]*'.join(re.escape(p) for p in parts)+r'(?![A-Za-z0-9])'
     if sum(map(len,parts))<4:
-        pattern=r'\b(?:fattura|fatt\.?|invoice)\s*(?:n\.?\s*)?'+pattern
+        pattern=r'\b(?:fattura|fatt\.?|invoice)\s*(?:n[.°º]?|numero|nr\.?)\s*'+pattern
     return bool(re.search(pattern,str(description),re.I))
 
 
