@@ -151,3 +151,33 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(postings[0]['method'],'Addebito bancario')
         self.assertEqual(postings[0]['cash_token'],'')
         self.assertEqual(len(case.sql('SELECT * FROM cash_company_spending')),0)
+
+    def test_cheque_settlement_keeps_reference_and_moves_to_paid(self):
+        key=self.insert()
+        response=self.action(key,'settle',store='reburger_maggio',amount='100',paid_date='2026-11-05',method='Assegno',payment_reference='1119304457')
+        self.assertEqual(response.status_code,303,response.text)
+        row=self.row(key);payment=fic.load(row['local_payments'],[])[0]
+        self.assertEqual(payment['method'],'Assegno');self.assertEqual(payment['reference'],'1119304457')
+        self.assertEqual(fic.effective(row)['state'],'paid')
+        self.login(store='ALL')
+        page=self.client.get(fic.ROOT+'?document='+key+'&tab=paid')
+        self.assertIn('1119304457',page.text)
+        self.assertIn('Pagata',page.text)
+        with db.connect() as conn:
+            entries=archive.financial_expenses(conn.cursor(),'reburger_maggio')
+        self.assertEqual(len(entries),1);self.assertEqual(entries[0]['payment_method'],'Assegno')
+
+    def test_native_cheque_payment_does_not_use_cash(self):
+        import test_expense_program as program_fixture
+        from app import expense_program as program
+        case=program_fixture.ExpenseProgramTests();case.setUp();case.import_data()
+        response=program.execute('POST','/api/payments/1/pay',dict(actual_amount='123.45',paid_date='2026-11-25',payment_method='Assegno',payment_reference='1119304457',__native_action_token='fic-cheque-test'),dict(username='testadmin',id=1))
+        self.assertEqual(response.status_code,200)
+        postings=case.sql('SELECT * FROM expense_program_postings')
+        self.assertEqual(postings[0]['method'],'Assegno');self.assertEqual(postings[0]['cash_token'],'')
+        self.assertEqual(case.sql('SELECT * FROM cash_company_spending'),[])
+
+        data=case.sql('SELECT data FROM expense_program_state WHERE id=1')[0]['data']
+        with program.local_copy(data):
+            with program.legacy_connect() as legacy:
+                self.assertIn('1119304457',legacy.execute('SELECT notes FROM payments WHERE id=1').fetchone()['notes'])

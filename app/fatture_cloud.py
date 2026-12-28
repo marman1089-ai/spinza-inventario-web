@@ -611,10 +611,12 @@ def install(app,site):
                         all_docs=[dict(r) for r in cur.execute('SELECT * FROM fic_documents').fetchall()]
                         if any(d['key']!=row['key'] and d['review']=='confirmed' and strong_id(row) and strong_id(d)==strong_id(row) for d in all_docs):raise HTTPException(422,'Esiste già la stessa fattura confermata: collegala, senza registrare un altro pagamento.')
                         if (candidates(row,expenses(cur),all_docs) or not row['number']) and form.get('duplicates_checked')!='1':raise HTTPException(422,'Controlla le corrispondenze e conferma che il pagamento non sia già registrato.')
-                        if str(form.get('method')) not in ('Bonifico','Addebito bancario','Carta','Altro · già registrato'):raise HTTPException(422,'Scegli il metodo effettivo di pagamento.')
+                        if str(form.get('method')) not in ('Bonifico','Addebito bancario','Carta','Assegno','Altro · già registrato'):raise HTTPException(422,'Scegli il metodo effettivo di pagamento.')
                     e=effective(row);paid=day(form.get('paid_date'));amount=cents(str(form.get('amount','')).replace(',','.'))
                     if not paid or paid>today().isoformat() or amount is None or amount<=0 or e['remaining'] is None or amount>e['remaining']:raise HTTPException(422,'Inserisci importo reale positivo entro il residuo e data del pagamento già effettuato.')
-                    local=load(row['local_payments'],[]);local.append(dict(amount=amount,paid=paid,status='paid',due='',method=str(form.get('method') or 'Non indicato')[:100],username=user['username']))
+                    reference=str(form.get('payment_reference') or '').strip()
+                    if len(reference)>120:raise HTTPException(422,'Il riferimento del pagamento può avere al massimo 120 caratteri.')
+                    local=load(row['local_payments'],[]);local.append(dict(amount=amount,paid=paid,status='paid',due='',method=str(form.get('method') or 'Non indicato')[:100],reference=reference,username=user['username']))
                     row['local_payments']=dump(local)
                     if action=='settle':row['review']='confirmed';row['declared_open']=1
                 elif action=='undo_payment':

@@ -150,7 +150,7 @@ def sync_payments(cur,before,after,method,user):
         link=cur.execute(f'SELECT * FROM expense_program_postings WHERE source_key={p()}',(key,)).fetchone()
         if not link:
             continue
-        if method not in ('Bonifico','Carta','Contanti','Addebito bancario'):raise HTTPException(422,'Scegli come è stata pagata la spesa.')
+        if method not in ('Bonifico','Carta','Contanti','Addebito bancario','Assegno'):raise HTTPException(422,'Scegli come è stata pagata la spesa.')
         row=after[key];store=STORE_MAP[row['store_id']];day=str(row['paid_at'])[:10]
         date.fromisoformat(day)
         value=int(row['amount_cents']);description=row['description']
@@ -168,7 +168,7 @@ def sync_payments(cur,before,after,method,user):
     for key in changed:
         if not cur.execute(f'SELECT source_key FROM expense_program_postings WHERE source_key={p()}',(key,)).fetchone():new_keys.add(key)
     for key in new_keys:
-        if method not in ('Bonifico','Carta','Contanti','Addebito bancario'):raise HTTPException(422,'Scegli come è stata pagata la spesa.')
+        if method not in ('Bonifico','Carta','Contanti','Addebito bancario','Assegno'):raise HTTPException(422,'Scegli come è stata pagata la spesa.')
         row=after[key];store=STORE_MAP.get(row['store_id'])
         if not store:raise HTTPException(422,'Negozio non collegato al gestionale.')
         day=str(row.get('paid_at') or row.get('purchase_date') or '')[:10]
@@ -221,7 +221,16 @@ def execute(method,path,payload,user):
             if result is None:raise HTTPException(500,'Risposta del programma non disponibile.')
             if result.status_code>=400:return result
             if method!='GET':
-                with legacy_connect() as db:after=paid_rows(db)
+                reference=str(payload.get('payment_reference') or '').strip()
+                if len(reference)>120:raise HTTPException(422,'Il riferimento del pagamento può avere al massimo 120 caratteri.')
+                with legacy_connect() as db:
+                    after=paid_rows(db)
+                    if reference:
+                        for key in after.keys()-before.keys():
+                            if key.startswith('payment:'):
+                                note='Riferimento pagamento ('+str(payload.get('payment_method') or '')+'): '+reference
+                                db.execute("UPDATE payments SET notes=COALESCE(notes,'')||? WHERE id=?",('\n'+note,int(key.split(':')[1])))
+                        after=paid_rows(db)
                 if method=='DELETE':
                     from .recycle_bin import program_rows,program_diff,snapshot,record
                     from types import SimpleNamespace
