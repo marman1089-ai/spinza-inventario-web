@@ -76,9 +76,8 @@ def install(app, api):
         with connect() as conn:
             cur = conn.cursor()
             ensure_schema(cur)
-            reports = cur.execute(f'''SELECT r.*,e.lines_json AS expenses_json FROM closure_reports r
-                LEFT JOIN closure_report_expenses e ON e.report_id=r.id
-                WHERE 1=1{extra}''',args).fetchall()
+            from .cash_collection import read_collection_reports
+            reports=read_collection_reports(cur,'1=1'+extra,args)
             lo, hi = (first+timedelta(days=1)).isoformat(), (last+timedelta(days=1)).isoformat()
             documents = cur.execute(f'''SELECT r.id,r.store,r.closure_date,d.doc_id AS digital_id,t.details_json
                 FROM closures r LEFT JOIN digital_documents d ON d.kind='chiusure' AND d.doc_id=r.id AND d.store=r.store

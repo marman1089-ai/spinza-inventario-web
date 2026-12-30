@@ -29,6 +29,10 @@ def ensure_schema(cur):
     cur.execute('''CREATE TABLE IF NOT EXISTS cash_store_receipts (
         store TEXT NOT NULL, day TEXT NOT NULL, amount_cents BIGINT NOT NULL,
         counted_by TEXT NOT NULL, PRIMARY KEY(store,day))''')
+    for column,definition in [('collection_time',"TEXT NOT NULL DEFAULT ''"),('retained_fund_cents','BIGINT')]:
+        if using_postgres():cur.execute('ALTER TABLE cash_store_receipts ADD COLUMN IF NOT EXISTS '+column+' '+definition)
+        elif column not in {r['name'] for r in cur.execute('PRAGMA table_info(cash_store_receipts)').fetchall()}:
+            cur.execute('ALTER TABLE cash_store_receipts ADD COLUMN '+column+' '+definition)
     cur.execute('''CREATE TABLE IF NOT EXISTS cash_collection_boundaries (
         store TEXT NOT NULL,effective_day TEXT NOT NULL,start_day TEXT NOT NULL,
         notes TEXT NOT NULL,created_by TEXT NOT NULL,created_at TEXT NOT NULL,
@@ -366,30 +370,37 @@ def install(app, api):
     def index(request: Request):
         return show(request, admin(request), 'home')
 
+    def validate_time(value,chosen):
+        if value and not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]',value):raise HTTPException(422,'Orario del ritiro non valido.')
+        if value and chosen==api['_rome_today']() and value>datetime.now(ZoneInfo('Europe/Rome')).strftime('%H:%M'):
+            raise HTTPException(422,'Il ritiro non può essere registrato nel futuro.')
+
     @app.get(root+'/incassi')
-    def receipts(request: Request, day: str = ''):
+    def receipts(request: Request, day: str = '', at: str = ''):
         user = admin(request)
         chosen = selected_day(day)
         first = chosen.replace(day=1)
         last = chosen.replace(day=monthrange(chosen.year, chosen.month)[1])
         previous = (chosen - timedelta(days=1)).isoformat()
-        from .cash_collection import collection_windows
+        from .cash_collection import collection_windows,read_collection_reports
         with connect() as conn:
             cur=conn.cursor()
             # Preceding counts and uncollected reports may be in a previous month.
             records=cur.execute(f'SELECT * FROM cash_store_receipts WHERE day<={p()} ORDER BY day DESC,store',(last.isoformat(),)).fetchall()
-            reports=cur.execute(f"""SELECT r.store,r.closure_date,r.created_by,r.lines_json,e.lines_json AS expenses_json
-                FROM closure_reports r LEFT JOIN closure_report_expenses e ON e.report_id=r.id
-                WHERE r.closure_date<{p()}""",(last.isoformat(),)).fetchall()
+            reports=read_collection_reports(cur,f'r.closure_date<={p()}',(last.isoformat(),))
             boundaries=cur.execute('SELECT * FROM cash_collection_boundaries').fetchall()
             extras=cur.execute(f'SELECT * FROM cash_other_income WHERE day>={p()} AND day<={p()} ORDER BY day DESC,recorded_at DESC,token',(first.isoformat(),last.isoformat())).fetchall()
         windows=collection_windows(reports,records,boundaries)
         history=sorted((row for row in windows.values() if first.isoformat()<=row['day']<=last.isoformat()),key=lambda row:(row['day'],row['store']),reverse=True)
         current={row['store']:row for row in history if row['day']==chosen.isoformat()}
+        if not at:
+            saved_times={row.get('collection_time') or '' for row in current.values()}-{''}
+            if len(saved_times)==1:at=next(iter(saved_times))
+        validate_time(at,chosen)
         earlier=[row for row in records if str(row['day'])[:10]<chosen.isoformat()]
-        previews=collection_windows(reports,earlier+[dict(store=store,day=chosen.isoformat(),amount_cents=None,counted_by='') for store in ORDER],boundaries)
+        previews=collection_windows(reports,earlier+[dict(store=store,day=chosen.isoformat(),amount_cents=None,counted_by='',collection_time=at,retained_fund_cents=current.get(store,{}).get('retained_fund_cents') if current.get(store,{}).get('retained_fund_cents') is not None else 10600) for store in ORDER],boundaries)
         periods={store:previews[(store,chosen.isoformat())] for store in ORDER}
-        return show(request,user,'receipts',day=chosen.isoformat(),previous=previous,current=current,
+        return show(request,user,'receipts',day=chosen.isoformat(),collection_time=at,previous=previous,current=current,
                     declared={store:periods[store]['declared'] for store in ORDER},periods=periods,history=history,other_income=extras,other_submission=secrets.token_urlsafe(32))
 
     @app.post(root+'/incassi/periodo')
@@ -417,19 +428,22 @@ def install(app, api):
     @app.post(root+'/incassi')
     async def save_receipts(request: Request):
         user, form = await read_form(request)
-        day = selected_day(form.get('day')).isoformat()
+        chosen=selected_day(form.get('day'));day=chosen.isoformat()
+        at=str(form.get('at') or '').strip();validate_time(at,chosen)
         amounts = [(store,cents(form[store])) for store in ORDER if str(form.get(store,'')).strip()]
         if not amounts:
             raise HTTPException(422, 'Inserisci almeno un importo.')
         with connect() as conn:
             cur = conn.cursor()
             for store, value in amounts:
+                retained=cents(form.get('fund_'+store,'106')) if at else None
                 cur.execute(f"""
-                    INSERT INTO cash_store_receipts(store,day,amount_cents,counted_by)
-                    VALUES({p()},{p()},{p()},{p()}) ON CONFLICT(store,day) DO UPDATE
-                    SET amount_cents=excluded.amount_cents,counted_by=excluded.counted_by
-                """, (store,day,value,user['username']))
-        return RedirectResponse(root+'/incassi?'+urlencode(dict(day=day)),303)
+                    INSERT INTO cash_store_receipts(store,day,amount_cents,counted_by,collection_time,retained_fund_cents)
+                    VALUES({p()},{p()},{p()},{p()},{p()},{p()}) ON CONFLICT(store,day) DO UPDATE
+                    SET amount_cents=excluded.amount_cents,counted_by=excluded.counted_by,
+                        collection_time=excluded.collection_time,retained_fund_cents=excluded.retained_fund_cents
+                """, (store,day,value,user['username'],at,retained))
+        return RedirectResponse(root+'/incassi?'+urlencode(dict(day=day,at=at)),303)
 
     @app.post(root+'/altre-entrate')
     async def save_other_income(request: Request):

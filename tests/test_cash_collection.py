@@ -115,3 +115,77 @@ class CollectionBoundaryPageTests(CashCollectionPageTests):
         self.assertEqual(self.client.post('/contanti-nei-negozi/incassi/periodo',data=dict(csrf='wrong')).status_code,403)
         self.add_count('2026-11-22',2000)
         self.assertEqual(self.client.post('/contanti-nei-negozi/incassi/periodo',data=dict(csrf=csrf,day='2026-11-22',store='spinza',start_day='2026-11-20',notes='Test')).status_code,409)
+
+def shifted(day,cash,end,ident,initial=10600,cumulative=None,store='spinza'):
+    r=report(day,cash,store)
+    r.update(id=ident,start_time='11:00' if end<'17:00' else '18:00',end_time=end,initial_cents=initial,
+             cumulative_json=json.dumps([dict(name='Cash',cents=cash if cumulative is None else cumulative,fund_mode='included')]))
+    return r
+
+
+class CollectionMomentTests(unittest.TestCase):
+    def test_midday_with_skipped_day_matches_drawer_and_next_count_only_covers_evening(self):
+        rows=[shifted('2026-12-28',12420,'22:00',1),shifted('2026-12-29',49230,'23:00',2,initial=23000),
+              shifted('2026-12-30',8520,'15:15',3,initial=72230),shifted('2026-12-30',10000,'22:00',4,initial=72230,cumulative=18520)]
+        first=receipt('2026-12-28',36520)
+        midday=dict(receipt('2026-12-30',70150),collection_time='16:00',retained_fund_cents=10600)
+        next_day=receipt('2026-12-31',10000)
+        results=collection_windows(rows,[first,midday,next_day])
+        noon=results['spinza','2026-12-30']
+        self.assertEqual((noon['declared'],noon['difference'],noon['drawer_cash']),(70150,0,80750))
+        self.assertEqual(noon['report_end'],'2026-12-30')
+        self.assertEqual(results['spinza','2026-12-31']['declared'],10000)
+        self.assertEqual(results['spinza','2026-12-31']['difference'],0)
+        # Choosing a time before lunch excludes that turn as well as the dinner.
+        early=dict(midday,collection_time='10:00')
+        self.assertEqual(collection_windows(rows,[first,early])['spinza','2026-12-30']['declared'],61630)
+    def test_san_felice_one_euro_difference_and_held_cash_not_counted_twice(self):
+        rows=[shifted('2026-12-28',22150,'22:20',1,initial=10500),shifted('2026-12-30',27650,'15:00',2)]
+        actual=dict(receipt('2026-12-30',27750),collection_time='16:00',retained_fund_cents=10600)
+        row=collection_windows(rows,[receipt('2026-12-28',14900),actual])['spinza','2026-12-30']
+        self.assertEqual(row['declared'],27650)
+        self.assertEqual(row['difference'],100)
+        self.assertEqual(row['missing_days'],1)
+        self.assertTrue(row['drawer_mode'])
+    def test_current_drawer_not_reused_after_a_previous_pickup_in_same_report_day(self):
+        reports=[shifted('2026-12-30',1000,'15:00',1),shifted('2026-12-30',2000,'22:00',2,cumulative=3000)]
+        noon=dict(receipt('2026-12-30',1000),collection_time='16:00',retained_fund_cents=10600)
+        next_pickup=dict(receipt('2026-12-31',2000),collection_time='10:00',retained_fund_cents=10600)
+        row=collection_windows(reports,[noon,next_pickup])['spinza','2026-12-31']
+        self.assertEqual(row['declared'],2000)
+        self.assertFalse(row['drawer_mode'])
+    def test_overnight_shift_is_not_included_in_a_lunch_pickup(self):
+        r=shifted('2026-12-30',1000,'01:00',1);r['start_time']='22:00'
+        self.assertIsNone(collection_windows([r],[dict(receipt('2026-12-30',0),collection_time='16:00')])['spinza','2026-12-30']['declared'])
+        self.assertEqual(collection_windows([r],[receipt('2026-12-31',1000)])['spinza','2026-12-31']['declared'],1000)
+        before_end=dict(receipt('2026-12-31',0),collection_time='00:15')
+        self.assertIsNone(collection_windows([r],[before_end])['spinza','2026-12-31']['declared'])
+        self.assertEqual(collection_windows([r],[before_end,receipt('2027-01-01',1000)])['spinza','2027-01-01']['declared'],1000)
+
+
+class CollectionMomentPageTests(unittest.TestCase):
+    setUp=CashCollectionPageTests.setUp
+    login=fixture.ControlTests.login
+    sql=fixture.ControlTests.sql
+    def test_preview_save_and_following_day_cutoff_are_consistent(self):
+        self.sql("INSERT INTO closure_reports(store,closure_date,lines_json,total_cents,notes,created_by,created_at,submission_token) VALUES(?,?,?,?,?,?,?,?)",('spinza','2026-11-20',json.dumps([dict(name='Cash',cents=8520)]),8520,'','testadmin','2026-11-20','moment-test'))
+        rid=self.sql('SELECT id FROM closure_reports')[0]['id']
+        self.sql('INSERT INTO closure_report_shifts VALUES(?,?,?)',(rid,'11:00','15:15'))
+        self.sql('INSERT INTO closure_report_cash_funds VALUES(?,?)',(rid,72230))
+        self.sql('INSERT INTO closure_report_cumulative VALUES(?,?)',(rid,json.dumps([dict(name='Cash',cents=8520,fund_mode='included')])))
+        page=self.client.get('/contanti-nei-negozi/incassi?day=2026-11-20&at=16:00')
+        self.assertEqual(page.status_code,200)
+        self.assertIn('701,50 €',page.text)
+        self.assertIn('Orario del ritiro',page.text)
+        csrf=re.search(r'name="csrf" value="([^"]+)"',page.text)[1]
+        response=self.client.post('/contanti-nei-negozi/incassi',data=dict(csrf=csrf,day='2026-11-20',at='16:00',spinza='701,50',fund_spinza='106'),follow_redirects=False)
+        self.assertEqual(response.status_code,303,response.text)
+        row=self.sql('SELECT * FROM cash_store_receipts')[0]
+        self.assertEqual(row['collection_time'],'16:00');self.assertEqual(row['retained_fund_cents'],10600)
+        self.assertIn('Conforme',self.client.get(response.headers['location']).text)
+        self.assertEqual(self.client.get('/contanti-nei-negozi/incassi?day=2026-11-20&at=25:00').status_code,422)
+        tomorrow=self.client.get('/contanti-nei-negozi/incassi?day=2026-11-21')
+        # The previous lunch is not available for a second withdrawal.
+        self.assertNotIn('701,50 €</strong></p>',tomorrow.text)
+        self.login(2)
+        self.assertEqual(self.client.get('/contanti-nei-negozi/incassi?day=2026-11-20&at=16:00').status_code,403)

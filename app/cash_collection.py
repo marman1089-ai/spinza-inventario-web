@@ -5,44 +5,89 @@ from collections import defaultdict
 from datetime import date,timedelta
 
 
+def report_position(report):
+    day=str(report['closure_date'])[:10]
+    def minute(value):
+        parts=str(value or '').split(':')
+        return int(parts[0])*60+int(parts[1]) if len(parts)>=2 and parts[0].isdigit() and parts[1].isdigit() else None
+    end=minute(report.get('end_time'));start=minute(report.get('start_time'))
+    if end is None:end=2879  # A report without a shift cannot be assumed finished at lunch.
+    elif start is not None and end<start:end+=1440
+    return day,end
+
+
+def read_collection_reports(cur,where,args=()):
+    return cur.execute("""SELECT r.id,r.store,r.closure_date,r.created_by,r.lines_json,
+        e.lines_json AS expenses_json,c.lines_json AS cumulative_json,f.initial_cents,
+        s.start_time,s.end_time FROM closure_reports r
+        LEFT JOIN closure_report_expenses e ON e.report_id=r.id
+        LEFT JOIN closure_report_cumulative c ON c.report_id=r.id
+        LEFT JOIN closure_report_cash_funds f ON f.report_id=r.id
+        LEFT JOIN closure_report_shifts s ON s.report_id=r.id WHERE """+where,args).fetchall()
+
+
+def covered_at(report,day,at):
+    report_day,minute=report['position']
+    if not at:return report_day<day
+    actual_day=(date.fromisoformat(report_day)+timedelta(days=minute//1440)).isoformat()
+    return (actual_day,minute%1440)<=(day,int(at[:2])*60+int(at[3:5]))
+
+
 def collection_windows(reports,receipts,boundaries=()):
-    daily=defaultdict(lambda:defaultdict(lambda:dict(cash=0,spent=0,authors=set())))
-    for report in reports:
-        lines=json.loads(report['lines_json'])
+    by_store=defaultdict(list)
+    for raw in reports:
+        report=dict(raw);lines=json.loads(report['lines_json'])
         if not any(line['name']=='Cash' for line in lines):continue
-        day=str(report['closure_date'])[:10]
-        row=daily[report['store']][day]
-        row['cash']+=sum(int(line['cents']) for line in lines if line['name']=='Cash')
-        row['spent']+=sum(int(line['cents']) for line in json.loads(report['expenses_json'] or '[]') if line.get('mode')!='cash_fund')
-        if report.get('created_by'):row['authors'].add(report['created_by'])
+        report['cash']=sum(int(line['cents']) for line in lines if line['name']=='Cash')
+        report['expenses']=json.loads(report.get('expenses_json') or '[]')
+        report['spent']=sum(int(line['cents']) for line in report['expenses'] if line.get('mode')!='cash_fund')
+        report['position']=report_position(report)
+        by_store[report['store']].append(report)
     counts=defaultdict(dict)
     for receipt in receipts:counts[receipt['store']][str(receipt['day'])[:10]]=dict(receipt)
     corrections=defaultdict(list)
-    for boundary in boundaries:corrections[boundary["store"]].append(dict(boundary))
+    for boundary in boundaries:corrections[boundary['store']].append(dict(boundary))
     result={}
     for store,store_counts in counts.items():
-        dates=sorted(daily[store]);previous=None
+        store_reports=by_store[store];dates=sorted({r['position'][0] for r in store_reports});previous=None;lower=None;previous_receipt=None
         for day,receipt in sorted(store_counts.items()):
-            end=(date.fromisoformat(day)-timedelta(days=1)).isoformat()
+            at=receipt.get('collection_time') or ''
+            end=day if at else (date.fromisoformat(day)-timedelta(days=1)).isoformat()
+            upper=(end,int(at[:2])*60+int(at[3:5]) if at else 2880)
             start=previous or (dates[0] if dates and dates[0]<=end else end)
-            applicable=[b for b in corrections[store] if str(b["effective_day"])<=day]
-            if applicable:
-                boundary=max(applicable,key=lambda b:str(b["effective_day"]))
-                start=max(start,str(boundary["start_day"]))
-            first,last=bisect_left(dates,start),bisect_left(dates,day)
-            covered=dates[first:last]
-            cash=sum(daily[store][d]['cash'] for d in covered)
-            spent=sum(daily[store][d]['spent'] for d in covered)
-            expected=cash-spent if covered else None
-            missing=(date.fromisoformat(end)-date.fromisoformat(start)).days+1-len(covered)
+            applicable=[b for b in corrections[store] if str(b['effective_day'])<=day]
+            if applicable:start=max(start,str(max(applicable,key=lambda b:str(b['effective_day']))['start_day']))
+            boundary_start=str(max(applicable,key=lambda b:str(b['effective_day']))['start_day']) if applicable else ''
+            included=[r for r in store_reports if (not boundary_start or r['position'][0]>=boundary_start)
+                      and covered_at(r,day,at) and (previous_receipt is None or not covered_at(r,previous_receipt['day'],previous_receipt.get('collection_time') or ''))]
+            if included:start=min(start,min(r['position'][0] for r in included))
+            covered={r['position'][0] for r in included}
+            cash=sum(r['cash'] for r in included);spent=sum(r['spent'] for r in included)
+            expected=cash-spent if included else None
+            period_days=max(0,(date.fromisoformat(end)-date.fromisoformat(start)).days+1)
+            missing=max(0,period_days-len(covered))
+            drawer=None;anchor=None;retained=receipt.get('retained_fund_cents')
+            if at and included:
+                latest=max(included,key=lambda r:(r['position'],r.get('id',0)))
+                cumulative=json.loads(latest.get('cumulative_json') or '[]')
+                cash_line=next((line for line in cumulative if line['name']=='Cash'),None)
+                same_day=[r for r in included if r['position'][0]==latest['position'][0]]
+                # Explicit physical drawer count only. Expenses need their own reconciliation;
+                # never silently subtract them twice or invent a balance for an old form.
+                if cash_line and cash_line.get('fund_mode')=='included' and latest.get('initial_cents') is not None and (lower is None or latest['position'][0]>lower[0]) and not any(r['expenses'] for r in same_day):
+                    drawer=int(cash_line['cents'])+int(latest['initial_cents'])
+                    retained=10600 if retained is None else int(retained)
+                    expected=max(0,drawer-retained);anchor=latest.get('id')
             found=receipt.get('amount_cents')
-            authors=set().union(*(daily[store][d]['authors'] for d in covered)) if covered else set()
-            result[(store,day)]=dict(receipt,day=day,report_start=start,report_end=end,report_day=end,
-                report_days=len(covered),period_days=(date.fromisoformat(end)-date.fromisoformat(start)).days+1,
-                missing_days=missing,declared=expected,cash=cash if covered else None,spent=spent if covered else None,
-                difference=found-expected if found is not None and expected is not None and missing==0 else None,
+            authors={r['created_by'] for r in included if r.get('created_by')}
+            result[(store,day)]=dict(receipt,day=day,collection_time=at,report_start=start,report_end=end,report_day=end,
+                report_days=len(covered),period_days=period_days,missing_days=missing,declared=expected,
+                cash=cash if included else None,spent=spent if included else None,
+                drawer_mode=drawer is not None,drawer_cash=drawer,retained_fund_cents=retained,anchor_report_id=anchor,
+                fund_shortage=max(0,(retained or 0)-(drawer or 0)) if drawer is not None else 0,
+                difference=found-expected if found is not None and expected is not None and (missing==0 or drawer is not None) else None,
                 authors=', '.join(sorted(authors)))
-            previous=day  # A recorded zero is a real boundary; an absent count is not.
+            previous=day;lower=upper;previous_receipt=dict(receipt,day=day)
     return result
 
 
