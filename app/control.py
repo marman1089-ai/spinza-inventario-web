@@ -416,6 +416,20 @@ def install(app, api):
                 raise HTTPException(403,'Puoi correggere una trascrizione esistente; la prima compilazione viene eseguita dall’AI.')
             if str(form.get('revision'))!=str(old['revision']):
                 raise HTTPException(409,'Documento modificato da un altro utente. Ricarica prima di salvare.')
+            target=str(form.get('document_store') or src['store'])
+            moved=kind=='chiusure' and target!=src['store']
+            if 'document_store' in form and (kind!='chiusure' or target not in stores or target=='ALL'):
+                raise HTTPException(422,'Seleziona un negozio valido per la chiusura.')
+            if moved:
+                job=cur.execute(f'SELECT state FROM document_ai_jobs WHERE kind={ph()} AND doc_id={ph()}'+suffix(),(kind,doc_id)).fetchone()
+                if job and job['state']=='working':raise HTTPException(409,'Attendi la fine della lettura prima di cambiare negozio.')
+                original_store=src['store']
+                cur.execute(f'UPDATE closures SET store={ph()} WHERE id={ph()}',(target,doc_id))
+                for table in ('digital_documents','document_ai_jobs'):
+                    cur.execute(f'UPDATE {table} SET store={ph()} WHERE kind={ph()} AND doc_id={ph()}',(target,kind,doc_id))
+                cur.execute(f'DELETE FROM admin_file_index WHERE kind={ph()} AND file_id={ph()}',(kind,doc_id))
+                src['store']=target
+                api['_log'](cur,store=target,username=user['username'],action='DOC_NEGOZIO',category=kind,name=f'Documento #{doc_id}: {original_store} → {target}',delta=0)
             applied = cur.execute(f'SELECT id FROM invoice_imports WHERE store={ph()} AND invoice_doc_id={ph()}',(src['store'],doc_id)).fetchone() if kind=='fatture' else None
             if user['role']!='admin':
                 # Staff corrects extracted fields; product/stock associations stay under admin control.
@@ -427,6 +441,7 @@ def install(app, api):
                 lines = old['lines']
             d = dict(doc_date=dt,supplier=supplier,amount=amount,currency=currency,description=str(form.get('description') or ''),
                 raw_text=str(form.get('raw_text') or ''),lines=lines,warnings=str(form.get('warnings') or ''),state=state)
+            if moved:d['store']=target
             cur.execute(f'INSERT INTO digital_document_versions(kind,doc_id,store,changed_by,changed_at,before_json,after_json) VALUES({",".join([ph()]*7)})',
                 (kind,doc_id,src['store'],user['username'],timestamp(),json.dumps(old,ensure_ascii=False,default=str),json.dumps(d,ensure_ascii=False)))
             persist(cur,kind,src,d,old['revision'],user['username'])
@@ -453,6 +468,7 @@ def install(app, api):
                 else:
                     cur.execute(f'UPDATE {table} SET {datecol}={ph()} WHERE id={ph()}',(dt,doc_id))
             api['_log'](cur,store=src['store'],username=user['username'],action='DOC_VERIFICA' if state=='verificato' else 'DOC_BOZZA',category=kind,name=f'Documento #{doc_id}',delta=0)
+        if moved and store!='ALL':request.session['active_store']=target
         return RedirectResponse(f'/documenti/{kind}/{doc_id}?message=Dati+salvati',status_code=303)
 
     @app.post('/documenti/fatture/{doc_id}/carica-inventario')
