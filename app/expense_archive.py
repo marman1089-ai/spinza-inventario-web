@@ -37,6 +37,7 @@ def collect(cur, include_documents=True, include_cloud=True):
         rows.append(record('uscita:'+str(r['id']),r['store'],r['flow_date'],r['notes'] or r['supplier'],cents(r['amount']),r['category'],
                            'Report chiusura' if (r['notes'] or '').startswith('Report chiusura #') else 'Uscite gestionale','paid','/gestionale/uscite',r['payment_method']))
         rows[-1]['created_by']=r['created_by']
+        if r['store']=='aziende':rows[-1]['supplier']=r['supplier'] or ''
     for r in cur.execute('SELECT * FROM cash_company_spending ORDER BY day DESC').fetchall():
         if r['token'] in cash_tokens:continue
         for key,store in (('sc_cents','spinza'),('reburger_cents','aziende')):
@@ -212,7 +213,7 @@ def financial_expenses(cur, store='ALL'):
     """Same confirmed payments as the archive; never book estimates or evidence twice."""
     rows=collect(cur, include_documents=False)
     return [dict(id=int(r['key'].split(':')[1]) if r['key'].startswith('uscita:') else 0,
-                 flow_date=r['day'], store=r['store'], category=r['category'], supplier='',
+                 flow_date=r['day'], store=r['store'], category=r['category'], supplier=r.get('supplier',''),
                  payment_method=r['method'], amount=r['amount']/100, notes=r['description'],
                  ts=r['day'], created_by=r.get('created_by') or r['origin'],
                  source_url='/gestionale/spese-pagamenti?tab=history' if r['origin']=='Programma spese' or any('Programma spese' in v['description'] for v in r['provenance']) else r['url'],

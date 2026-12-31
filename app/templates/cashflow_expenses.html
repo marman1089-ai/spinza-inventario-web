@@ -203,11 +203,11 @@
       <thead><tr><th>Data</th><th>Sede</th><th>Categoria</th><th>Fornitore</th><th>Metodo</th><th>Importo</th><th>Note</th><th>Creata da</th>{% if can_edit_management %}<th>Azione</th>{% endif %}</tr></thead>
       <tbody>
         {% for group in rows|groupby('store') %}
-        {% if brand=='ALL' %}<tr><th colspan="9">{{ stores.get(group.grouper,group.grouper) }} · {{ group.list|length }} uscite</th></tr>{% endif %}
+        {% if brand=='ALL' %}<tr><th colspan="9">{{ 'Reburger – spese aziendali' if group.grouper == 'aziende' else stores.get(group.grouper,group.grouper) }} · {{ group.list|length }} uscite</th></tr>{% endif %}
         {% for r in group.list %}
         <tr>
           <td>{{ r.flow_date }}</td>
-          <td>{{ stores[r.store] if r.store in stores else r.store }}</td>
+          <td>{{ 'Reburger – spese aziendali' if r.store == 'aziende' else stores.get(r.store,r.store) }}</td>
           <td>{{ r.category }}</td>
           <td>{{ r.supplier or '-' }}</td>
           <td>{{ r.payment_method or '-' }}</td>
@@ -233,7 +233,7 @@
 
 {% if can_edit_management %}
 <div class="card" style="margin-top:14px;">
-  <h3 style="margin-top:0;">Nuova uscita</h3>
+  <h3 id="nuova-uscita" style="margin-top:0;">Nuova uscita</h3>
   <form method="post" action="/gestionale/uscite">
     <div class="row">
       <input type="date" name="flow_date" value="{{ today }}" required>
@@ -243,6 +243,9 @@
           <option value="{{ key }}" {% if active_store==key or (brand==key and brand!='ALL') %}selected{% endif %}>{{ label }}</option>
           {% endif %}
         {% endfor %}
+        {% if user.role=='admin' and brand=='ALL' and header_stores|length==stores|length %}
+          <option value="aziende">Reburger – spese aziendali (senza sede)</option>
+        {% endif %}
       </select>
       <input name="category" list="expense-category-options" placeholder="Categoria: puoi lasciarla vuota, la decide il gestionale">
       <datalist id="expense-category-options">
@@ -251,11 +254,13 @@
         {% endfor %}
       </datalist>
       <input name="supplier" placeholder="Fornitore / destinatario">
-      <input name="payment_method" placeholder="Metodo: contanti, bonifico, carta...">
+      <input name="payment_method" list="expense-payment-methods" placeholder="Metodo: contanti, bonifico, carta...">
+      <datalist id="expense-payment-methods"><option value="Carta"><option value="Bonifico"><option value="Addebito bancario"><option value="Assegno"><option value="Contanti"></datalist>
       <input type="number" step="0.01" min="0" name="amount" placeholder="Importo €" required>
       <input name="notes" placeholder="Note" style="min-width:260px;flex:1;">
       <button class="btn" type="submit">Salva uscita</button>
     </div>
+    {% if user.role=='admin' %}<div class="expense-hint">Per le spese generali Reburger pagate con carta, bonifico o assegno seleziona Tutti i negozi nel menu in alto e poi «Reburger – spese aziendali (senza sede)». Non saranno attribuite a un locale. Per le spese aziendali in contanti usa <a href="/contanti-nei-negozi/spese">Contanti nei negozi</a>.</div>{% endif %}
     <div class="expense-hint">Consiglio: scrivi bene il fornitore o la voce, ad esempio “Metro”, “Nexi”, “Affitto”, “Luce”, “Packaging”, “Giulia stipendio”. Anche se lasci la categoria vuota, il gestionale prova a dividerla da solo.</div>
   </form>
 </div>

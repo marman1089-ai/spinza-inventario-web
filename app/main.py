@@ -1355,6 +1355,7 @@ def _expense_category_options():
         'Packaging',
         'Tasse',
         'Delivery e logistica',
+        'Viaggi e trasferte',
         'Pulizie e consumo interno',
         'Da verificare / movimento interno',
         'Movimenti cassa',
@@ -5188,7 +5189,16 @@ def cash_expenses_create(
         return RedirectResponse("/", status_code=HTTP_303_SEE_OTHER)
     if not can_view_management_finance(request, user):
         return RedirectResponse("/gestionale", status_code=HTTP_303_SEE_OTHER)
-    if store not in STORES:
+    # The existing "aziende" accounting bucket is not an operational store.
+    # Corporate Reburger cash is recorded through the dedicated cash ledger;
+    # this form records only actual non-cash company expenses in that bucket.
+    if store == 'aziende':
+        from .store_selection import selected as selected_stores
+        if not is_admin(request) or _current_store_scope(request, user) != 'ALL' or selected_stores(request):
+            raise HTTPException(403, 'Seleziona Tutti i negozi come admin per registrare una spesa aziendale.')
+        if (payment_method or '').strip().casefold() not in ('carta', 'bonifico', 'addebito bancario', 'assegno'):
+            raise HTTPException(422, 'Per una spesa aziendale indica Carta, Bonifico, Addebito bancario o Assegno. Per i contanti usa Contanti nei negozi.')
+    elif store not in STORES:
         store = user.get('store') or 'spinza'
     if not is_admin(request):
         store = user.get('store') or store
