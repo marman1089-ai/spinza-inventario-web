@@ -33,6 +33,10 @@ def ensure_schema(cur):
         if using_postgres():cur.execute('ALTER TABLE cash_store_receipts ADD COLUMN IF NOT EXISTS '+column+' '+definition)
         elif column not in {r['name'] for r in cur.execute('PRAGMA table_info(cash_store_receipts)').fetchall()}:
             cur.execute('ALTER TABLE cash_store_receipts ADD COLUMN '+column+' '+definition)
+    cur.execute('''CREATE TABLE IF NOT EXISTS cash_company_count_adjustments (
+        token TEXT PRIMARY KEY,day TEXT NOT NULL,company TEXT NOT NULL,delta_cents BIGINT NOT NULL,
+        previous_cents BIGINT NOT NULL,counted_cents BIGINT NOT NULL,notes TEXT NOT NULL,
+        recorded_by TEXT NOT NULL,recorded_at TEXT NOT NULL)''')
     cur.execute('''CREATE TABLE IF NOT EXISTS cash_collection_boundaries (
         store TEXT NOT NULL,effective_day TEXT NOT NULL,start_day TEXT NOT NULL,
         notes TEXT NOT NULL,created_by TEXT NOT NULL,created_at TEXT NOT NULL,
@@ -196,12 +200,12 @@ def expense_is_linked(cur,expense_id):
     return cur.execute(f"SELECT id FROM cash_treasury_payments WHERE expense_id={p()} AND cancelled_at=''",(expense_id,)).fetchone()
 
 
-def company_cash_balances(receipts, expenses, loans, include_days=False, other_income=()):
+def company_cash_balances(receipts, expenses, loans, include_days=False, other_income=(), adjustments=()):
     income_by_store=defaultdict(int);income=defaultdict(int);spent=defaultdict(int)
-    other_totals=defaultdict(int)
+    other_totals=defaultdict(int);adjustment_totals=defaultdict(int)
     cash=defaultdict(int);outstanding=defaultdict(int);movements=[];timeline=[]
     partner={'sc':'reburger','reburger':'sc'}
-    days=defaultdict(lambda: {'receipts':defaultdict(int),'sources':defaultdict(list),'expenses':[],'loans':[],'other_income':[]})
+    days=defaultdict(lambda: {'receipts':defaultdict(int),'sources':defaultdict(list),'expenses':[],'loans':[],'other_income':[],'adjustments':[]})
     causes=defaultdict(list)
 
     def snapshot():
@@ -226,6 +230,7 @@ def company_cash_balances(receipts, expenses, loans, include_days=False, other_i
     for row in other_income:days[row['day']]['other_income'].append(row)
     for row in expenses:days[row['day']]['expenses'].append(row)
     for row in loans:days[row['day']]['loans'].append(row)
+    for row in adjustments:days[row['day']]['adjustments'].append(row)
     for day,daily in sorted(days.items()):
         if include_days:timeline.append(dict(day=day,before=snapshot(),events=[]))
         for key,value in daily['receipts'].items():
@@ -280,8 +285,12 @@ def company_cash_balances(receipts, expenses, loans, include_days=False, other_i
                 before=snapshot();outstanding[key]-=repayment
                 transfer(day,key,partner[key],repayment,'Rimborso automatico','Disponibilità residua dopo le spese destinata al debito verso '+COMPANIES[partner[key]],before)
             if cash[key]>=0:causes[key].clear()
+        for adjustment in daily['adjustments']:
+            key=adjustment['company'];value=adjustment['delta_cents'];before=snapshot()
+            cash[key]+=value;adjustment_totals[key]+=value
+            event(day,'Rettifica conteggio',value,adjustment['notes'],before,[key])
         if include_days:timeline[-1]['after']=snapshot()
-    rows=[dict(label=label,income=income[key],other_income=other_totals[key],spent=spent[key],expected=income[key]+other_totals[key]-spent[key],
+    rows=[dict(label=label,income=income[key],other_income=other_totals[key],adjustments=adjustment_totals[key],spent=spent[key],expected=income[key]+other_totals[key]-spent[key]+adjustment_totals[key],
                balance=cash[key],debt=outstanding[key],credit=outstanding[partner[key]],
                net_position=cash[key]-outstanding[key]+outstanding[partner[key]],uncovered=max(-cash[key],0)) for key,label in COMPANIES.items()]
     totals={key:sum(row[key] for row in rows) for key in rows[0] if key!='label'}
@@ -554,6 +563,45 @@ def install(app, api):
             ''', (token,day,lender,borrower,value,notes,user['username'],funding))
         return RedirectResponse(root+'/bilanci',303)
 
+    def company_state(cur,day,include_days=False):
+        receipts=cur.execute(f'SELECT store,day,amount_cents FROM cash_store_receipts WHERE day<={p()}',(day,)).fetchall()
+        expenses=cur.execute(f'SELECT day,description,reburger_cents,sc_cents FROM cash_company_spending WHERE day<={p()} ORDER BY day,token',(day,)).fetchall()
+        loans=cur.execute(f'SELECT * FROM cash_company_loans WHERE day<={p()} ORDER BY day,token',(day,)).fetchall()
+        extras=cur.execute(f'SELECT * FROM cash_other_income WHERE day<={p()} ORDER BY day,recorded_at,token',(day,)).fetchall()
+        adjustments=cur.execute(f'SELECT * FROM cash_company_count_adjustments WHERE day<={p()} ORDER BY day,recorded_at,token',(day,)).fetchall()
+        return (*company_cash_balances(receipts,expenses,loans,include_days=include_days,other_income=extras,adjustments=adjustments),adjustments)
+
+    @app.post(root+'/bilanci/rettifica-conteggio')
+    async def record_company_count(request:Request):
+        user,form=await read_form(request)
+        owner=str(form.get('company',''));token=str(form.get('submission',''));notes=str(form.get('notes','')).strip()
+        if owner not in COMPANIES or not re.fullmatch(r'[A-Za-z0-9_-]{43}',token) or not 5<=len(notes)<=500:
+            raise HTTPException(422,'Indica azienda, conteggio e motivo della rettifica.')
+        target=cents(form.get('counted',''))
+        try:expected=int(form.get('expected_'+owner,''))
+        except (ValueError,TypeError):raise HTTPException(422,'Ricarica il saldo prima di rettificarlo.')
+        day=api['_rome_today']().isoformat()
+        with connect() as conn:
+            cur=conn.cursor()
+            if using_postgres():cur.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',('cash-company-counts',))
+            else:cur.execute('BEGIN IMMEDIATE')
+            if cur.execute(f'SELECT token FROM cash_company_count_adjustments WHERE token={p()}',(token,)).fetchone():return RedirectResponse(root+'/bilanci',303)
+            rows=company_state(cur,day)[0];row=rows[list(COMPANIES).index(owner)]
+            if row['balance']!=expected:raise HTTPException(409,'Il saldo è cambiato: ricarica e ricontrolla il conteggio.')
+            if target and row['debt']:raise HTTPException(422,'La disponibilità deve prima essere riconciliata con il debito residuo.')
+            delta=target-expected
+            if delta:
+                cur.execute(f'INSERT INTO cash_company_count_adjustments VALUES({",".join([p()]*9)})',(token,day,owner,delta,expected,target,notes,user['username'],now()))
+                api['_log'](cur,store='ALL',username=user['username'],action='CASH_COUNT_ADJUST',category='CASSA',name=COMPANIES[owner]+': '+notes,delta=delta/100)
+        return RedirectResponse(root+'/bilanci',303)
+
+    @app.post(root+'/bilanci/rettifica-conteggio/elimina')
+    async def delete_company_count(request:Request):
+        user,form=await read_form(request);token=str(form.get('token',''))
+        with connect() as conn:
+            recycle_delete(conn.cursor(),request,f'DELETE FROM cash_company_count_adjustments WHERE token={p()}',(token,))
+        return RedirectResponse(root+'/bilanci',303)
+
     @app.get(root+'/bilanci')
     def cash_balances(request: Request, month: str = "", history: str = "month", debtor: str = ""):
         user = admin(request)
@@ -566,19 +614,7 @@ def install(app, api):
             date.fromisoformat(selected_month+'-01')
         except ValueError:raise HTTPException(422,'Mese non valido.')
         with connect() as conn:
-            cur = conn.cursor()
-            receipts = cur.execute(f'''
-                SELECT store,day,amount_cents FROM cash_store_receipts WHERE day<={p()}
-            ''', (today,)).fetchall()
-            expenses = cur.execute(f'''
-                SELECT day,description,reburger_cents,sc_cents FROM cash_company_spending
-                WHERE day<={p()} ORDER BY day,token
-            ''', (today,)).fetchall()
-            loans = cur.execute(f'''
-                SELECT * FROM cash_company_loans WHERE day<={p()} ORDER BY day,token
-            ''', (today,)).fetchall()
-            other_income=cur.execute(f'SELECT * FROM cash_other_income WHERE day<={p()} ORDER BY day,recorded_at,token',(today,)).fetchall()
-        rows, income_by_store, movements, timeline = company_cash_balances(receipts, expenses, loans, include_days=True,other_income=other_income)
+            rows,income_by_store,movements,timeline,adjustments=company_state(conn.cursor(),today,include_days=True)
         debt_starts=active_debt_starts(timeline)
         selected_debtor=debtor or next((key for key in COMPANIES if debt_starts[key] is not None),'')
         debt_start=debt_starts.get(selected_debtor) if selected_debtor else None
@@ -593,4 +629,4 @@ def install(app, api):
         timeline=list(reversed(filtered)) if history=='debt' else filtered
         explanation=debt_explanation(timeline,selected_debtor) if history=='debt' else None
         return show(request,user,'balances',balances=rows,income_by_store=income_by_store,
-                    movements=movements,timeline=timeline,selected_month=selected_month,history=history,debt_starts=debt_starts,selected_debtor=selected_debtor,debt_start=debt_start,explanation=explanation,submission=secrets.token_urlsafe(32))
+                    movements=movements,timeline=timeline,selected_month=selected_month,history=history,debt_starts=debt_starts,selected_debtor=selected_debtor,debt_start=debt_start,explanation=explanation,adjustments=adjustments,submission=secrets.token_urlsafe(32))

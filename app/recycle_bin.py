@@ -7,7 +7,7 @@ from fastapi import Request,HTTPException
 from fastapi.responses import RedirectResponse
 from . import db
 
-LABELS={'products':'Prodotto inventario','closures':'Chiusura originale','invoices_docs':'Fattura originale','secondary_expenses':'Spesa secondaria','closure_reports':'Report chiusura','cash_entries':'Incasso','cash_expenses':'Spesa','archive_files':'File archiviato','archive_folders':'Cartella archiviata','cash_company_spending':'Spesa in contanti','cash_store_receipts':'Contanti registrati','cash_other_income':'Altra entrata contanti','cash_expense_documents':'Ricevuta spesa cash','order_queue':'Richiesta ordine','inventory_period_count_headers':'Report inventario','expense_program':'Programma spese'}
+LABELS={'cash_company_count_adjustments':'Rettifica conteggio cash','products':'Prodotto inventario','closures':'Chiusura originale','invoices_docs':'Fattura originale','secondary_expenses':'Spesa secondaria','closure_reports':'Report chiusura','cash_entries':'Incasso','cash_expenses':'Spesa','archive_files':'File archiviato','archive_folders':'Cartella archiviata','cash_company_spending':'Spesa in contanti','cash_store_receipts':'Contanti registrati','cash_other_income':'Altra entrata contanti','cash_expense_documents':'Ricevuta spesa cash','order_queue':'Richiesta ordine','inventory_period_count_headers':'Report inventario','expense_program':'Programma spese'}
 def ph():return '%s' if db.using_postgres() else '?'
 def now():return datetime.now(ZoneInfo('Europe/Rome')).isoformat(timespec='seconds')
 def schema(cur):
